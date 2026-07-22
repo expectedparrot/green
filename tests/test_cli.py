@@ -1,0 +1,979 @@
+from __future__ import annotations
+
+import json
+import py_compile
+import subprocess
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from green.analysis import simulate_market
+from green.cli import app
+from green.schemas import read_table_payload, stable_columns_for
+
+
+runner = CliRunner()
+
+
+def payload(result):
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_docs_list_is_json():
+    data = payload(runner.invoke(app, ["docs", "list"]))
+    topics = {topic["topic"] for topic in data["data"]["topics"]}
+    assert {"overview", "workflow", "codegen", "troubleshooting"}.issubset(topics)
+
+
+def test_plan_progress_is_jsonl_on_stderr(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    result = runner.invoke(app, ["--project-dir", str(project), "--jsonl-progress", "plan", "field", "--design", "main", "--job-name", "main"])
+    data, end = json.JSONDecoder().raw_decode(result.output)
+    assert data["status"] == "ok"
+    progress_lines = [json.loads(line) for line in result.output[end:].splitlines() if line.strip()]
+    assert [line["stage"] for line in progress_lines] == ["start", "write", "complete"]
+
+
+def test_stable_schema_columns_keep_core_prefix():
+    columns = stable_columns_for(
+        "edsl-responses-v1",
+        [
+            {
+                "answer_text": "brand=Dell",
+                "choice": True,
+                "custom": "x",
+                "alternative_id": 1,
+                "task_id": 1,
+                "respondent_id": "r1",
+                "version": 1,
+            }
+        ],
+    )
+    assert columns[:6] == ["respondent_id", "version", "task_id", "alternative_id", "choice", "answer_text"]
+    assert columns[-1] == "custom"
+
+
+def test_market_simulation_uses_interaction_coefficients():
+    result = simulate_market(
+        {
+            "coefficients": [
+                {"dimension": "brand", "level": "Dell", "estimate": 0.0},
+                {"dimension": "ram", "level": "16GB", "estimate": 0.0},
+                {"dimension": "brand:ram", "level": "Dell|16GB", "estimate": 2.0},
+            ]
+        },
+        {"name": "m", "products": {"dell_16": {"brand": "Dell", "ram": "16GB"}, "dell_32": {"brand": "Dell", "ram": "32GB"}}},
+    )
+    assert result["products"][0]["product"] == "dell_16"
+    rfc = simulate_market(
+        {
+            "coefficients": [
+                {"dimension": "brand", "level": "Dell", "estimate": 1.0},
+                {"dimension": "brand", "level": "HP", "estimate": 0.0},
+            ]
+        },
+        {"name": "m", "products": {"dell": {"brand": "Dell"}, "hp": {"brand": "HP"}}},
+        rule="rfc",
+        draws=20,
+        seed=123,
+    )
+    assert rfc["rule"] == "rfc"
+    assert rfc["draws"] == 20
+    assert sum(row["draw_count"] for row in rfc["products"]) == 20
+    assert abs(sum(row["share"] for row in rfc["products"]) - 1.0) < 1e-9
+
+
+def test_market_sensitivity_for_categorical_and_continuous_values(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "3"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    design_payload = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")
+    grouped = {}
+    for row in design_payload["rows"]:
+        grouped.setdefault((row["version"], row["task_id"]), []).append(row)
+    responses = []
+    for rows in grouped.values():
+        chosen = min(rows, key=lambda row: (row["price"], 0 if row["brand"] == "Dell" else 1))
+        for row in rows:
+            responses.append({
+                "respondent_id": "r1",
+                "version": row["version"],
+                "task_id": row["task_id"],
+                "alternative_id": row["alternative_id"],
+                "choice": row["alternative_id"] == chosen["alternative_id"],
+            })
+    design_hash = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"]
+    data_file = project / "responses.json"
+    data_file.write_text(json.dumps({"design_hash": design_hash, "responses": responses}) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "responses.json", "--design", "main", "--name", "field"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "create", "laptops"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "add-product", "laptops", "dell", "brand=Dell", "price=1000"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "add-product", "laptops", "hp", "brand=HP", "price=1500"]))
+
+    categorical = payload(runner.invoke(app, ["--project-dir", str(project), "market", "sensitivity", "mnl", "--market", "laptops", "--vary", "dell.brand", "--values", "Dell,HP"]))
+    assert [row["value"] for row in categorical["data"]["sensitivity"]["values"]] == ["Dell", "HP"]
+    continuous = payload(runner.invoke(app, ["--project-dir", str(project), "market", "sensitivity", "mnl", "--market", "laptops", "--vary", "dell.price", "--range", "1000:2000:500"]))
+    assert [row["value"] for row in continuous["data"]["sensitivity"]["values"]] == [1000.0, 1500.0, 2000.0]
+    shares = [row["share"] for row in continuous["data"]["sensitivity"]["values"]]
+    assert shares[0] == continuous["data"]["sensitivity"]["baseline_share"]
+    assert shares[0] > shares[-1]
+    share_opt = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "market",
+                "optimize",
+                "mnl",
+                "--market",
+                "laptops",
+                "--product",
+                "dell",
+                "--maximize",
+                "share",
+                "--attributes",
+                "brand,price",
+            ],
+        )
+    )
+    assert share_opt["data"]["optimization"]["n_evaluated"] == 6
+    assert share_opt["data"]["optimization"]["best"]["configuration"]["price"] == 1000.0
+    revenue_opt = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "market",
+                "optimize",
+                "mnl",
+                "--market",
+                "laptops",
+                "--product",
+                "dell",
+                "--maximize",
+                "revenue",
+                "--attributes",
+                "brand,price",
+                "--top",
+                "2",
+            ],
+        )
+    )
+    assert revenue_opt["data"]["optimization"]["objective"] == "revenue"
+    assert len(revenue_opt["data"]["optimization"]["top"]) == 2
+
+
+def test_validate_detects_artifact_and_event_hash_drift(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "design",
+                "generate",
+                "--name",
+                "main",
+                "--method",
+                "full-factorial",
+                "--tasks-per-respondent",
+                "4",
+                "--alternatives",
+                "2",
+                "--versions",
+                "1",
+                "--seed",
+                "42",
+            ],
+        )
+    )
+
+    valid = payload(runner.invoke(app, ["--project-dir", str(project), "validate"]))
+    assert valid["data"]["valid"] is True
+
+    (project / ".green" / "designs" / "main" / "design.parquet").write_text('{"tampered": true}\n', encoding="utf-8")
+    invalid_artifact = payload(runner.invoke(app, ["--project-dir", str(project), "validate"]))
+    assert invalid_artifact["data"]["valid"] is False
+    assert any(issue["code"] == "ARTIFACT_HASH_MISMATCH" for issue in invalid_artifact["data"]["issues"])
+
+    event_file = project / ".green" / "events" / "00000002.json"
+    event = json.loads(event_file.read_text(encoding="utf-8"))
+    event["payload"]["name"] = "mutated_brand"
+    event_file.write_text(json.dumps(event, indent=2) + "\n", encoding="utf-8")
+    invalid_log = payload(runner.invoke(app, ["--project-dir", str(project), "validate"]))
+    assert any(issue["code"] == "LOG_HASH_MISMATCH" for issue in invalid_log["data"]["issues"])
+
+
+def test_mutation_surfaces_are_event_backed(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP", "Apple"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "rename", "brand", "HP", "Lenovo"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "remove", "brand", "Apple"]))
+    levels = payload(runner.invoke(app, ["--project-dir", str(project), "level", "list", "brand"]))
+    assert levels["data"]["levels"] == ["Dell", "Lenovo"]
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "buyer", "--trait", "segment=value"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "clone", "panel", "panel_copy"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "remove", "panel_copy", "--persona", "buyer"]))
+    panel_copy = payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "show", "panel_copy"]))
+    assert panel_copy["data"]["agent_list"]["agents"] == []
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "delete", "panel_copy", "--force"]))
+    deleted_panel = runner.invoke(app, ["--project-dir", str(project), "agent-list", "show", "panel_copy"])
+    assert deleted_panel.exit_code != 0
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "create", "laptops"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "add-product", "laptops", "dell", "brand=Dell"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "update-product", "laptops", "dell", "ram=16GB"]))
+    market = payload(runner.invoke(app, ["--project-dir", str(project), "market", "show", "laptops"]))
+    assert market["data"]["market"]["products"]["dell"] == {"brand": "Dell", "ram": "16GB"}
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "clone", "laptops", "laptops_copy"]))
+    markets = payload(runner.invoke(app, ["--project-dir", str(project), "market", "list"]))
+    assert {item["name"] for item in markets["data"]["markets"]} == {"laptops", "laptops_copy"}
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "remove-product", "laptops_copy", "dell", "--force"]))
+    empty_market = payload(runner.invoke(app, ["--project-dir", str(project), "market", "show", "laptops_copy"]))
+    assert empty_market["data"]["market"]["products"] == {}
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "delete", "laptops_copy", "--force"]))
+    deleted_market = runner.invoke(app, ["--project-dir", str(project), "market", "show", "laptops_copy"])
+    assert deleted_market.exit_code != 0
+
+
+def test_data_quality_detects_choice_row_problems(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    design = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "design",
+                "generate",
+                "--name",
+                "main",
+                "--method",
+                "full-factorial",
+                "--tasks-per-respondent",
+                "4",
+                "--alternatives",
+                "2",
+                "--versions",
+                "1",
+                "--seed",
+                "42",
+            ],
+        )
+    )
+    bad = {
+        "design_hash": design["data"]["design"]["artifact_hash"],
+        "responses": [
+            {"respondent_id": "r1", "version": 1, "task_id": 1, "alternative_id": 1, "choice": True},
+            {"respondent_id": "r1", "version": 1, "task_id": 1, "alternative_id": 1, "choice": True},
+            {"respondent_id": "r1", "version": 1, "task_id": 1, "alternative_id": 99, "choice": False},
+        ],
+    }
+    bad_file = project / "bad.json"
+    bad_file.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "bad.json", "--design", "main", "--name", "bad_run"]))
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "bad_run"]))
+    codes = {issue["code"] for issue in quality["data"]["issues"]}
+    assert quality["data"]["valid"] is False
+    assert {"DUPLICATE_RESPONSE_ROW", "UNKNOWN_ALTERNATIVE", "INVALID_CHOICE_COUNT"}.issubset(codes)
+    assert any(warning["code"] == "MISSING_RESPONSE_TIME" for warning in quality["warnings"])
+
+
+def test_option_none_design_and_codegen(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    enabled = payload(runner.invoke(app, ["--project-dir", str(project), "option", "none", "--enable"]))
+    assert enabled["data"]["enabled"] is True
+    design = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "design",
+                "generate",
+                "--name",
+                "main",
+                "--method",
+                "full-factorial",
+                "--tasks-per-respondent",
+                "4",
+                "--alternatives",
+                "2",
+                "--versions",
+                "1",
+                "--seed",
+                "42",
+            ],
+        )
+    )
+    assert design["data"]["n_rows"] == 3
+    design_payload = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")
+    none_rows = [row for row in design_payload["rows"] if row["is_none"]]
+    assert len(none_rows) == 1
+    assert none_rows[0]["brand"] is None
+
+    codegen = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
+    script = project / "green_jobs" / "main" / "run_survey.py"
+    assert codegen["artifacts"]["working"].endswith("green_jobs/main")
+    assert "None of these" in script.read_text(encoding="utf-8")
+    py_compile.compile(str(script), doraise=True)
+    completed = subprocess.run(["python", "run_survey.py", "--dry-run"], cwd=project / "green_jobs" / "main", text=True, capture_output=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    imported = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", "green_jobs/main/results/results.json", "--design", "main", "--name", "field_run"]))
+    assert imported["data"]["data"]["n_response_rows"] == 9
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field_run"]))
+    assert quality["data"]["valid"] is True
+
+
+def test_continuous_dimensions_generate_candidate_grid(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "dimension",
+                "add",
+                "price",
+                "--type",
+                "continuous",
+                "--range",
+                "1000:2000",
+                "--unit",
+                "USD",
+                "--utility",
+                "linear",
+                "--grid-count",
+                "3",
+            ],
+        )
+    )
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    design_payload = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")
+    prices = {row["price"] for row in design_payload["rows"]}
+    assert prices == {1000.0, 1500.0, 2000.0}
+    grouped = {}
+    for row in design_payload["rows"]:
+        grouped.setdefault((row["version"], row["task_id"]), []).append(row)
+    responses = []
+    for rows in grouped.values():
+        chosen = min(rows, key=lambda row: (row["price"], 0 if row["brand"] == "Dell" else 1))
+        for row in rows:
+            responses.append({
+                "respondent_id": "r1",
+                "version": row["version"],
+                "task_id": row["task_id"],
+                "alternative_id": row["alternative_id"],
+                "choice": row["alternative_id"] == chosen["alternative_id"],
+            })
+    design_hash = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"]
+    data_file = project / "responses.json"
+    data_file.write_text(json.dumps({"design_hash": design_hash, "responses": responses}) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "responses.json", "--design", "main", "--name", "field"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl"]))
+    wtp = payload(runner.invoke(app, ["--project-dir", str(project), "report", "wtp", "mnl", "--price-dimension", "price", "--attribute", "brand"]))
+    assert wtp["data"]["price_dimension"] == "price"
+    assert wtp["data"]["price_slope"] < 0
+    assert {row["dimension"] for row in wtp["data"]["wtp"]} == {"brand"}
+    saved_wtp = payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "wtp_main", "--kind", "wtp", "--input", "mnl", "--attribute", "brand"]))
+    assert saved_wtp["artifacts"]["report"].endswith("report.md")
+
+    partworth_project = tmp_path / "partworth"
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "dimension", "add", "price", "--type", "continuous", "--range", "900:1500", "--utility", "partworth"]))
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "level", "add", "price", "999", "1299"]))
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(partworth_project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    partworth_payload = read_table_payload(partworth_project / ".green" / "designs" / "main" / "design.parquet")
+    assert {row["price"] for row in partworth_payload["rows"]} == {999.0, 1299.0}
+
+
+def test_prohibitions_filter_generated_design_rows(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "Apple"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "2"]))
+    prohibited = payload(runner.invoke(app, ["--project-dir", str(project), "prohibit", "add", "--when", "brand=Apple", "--when", "price=2000.0"]))
+    assert prohibited["data"]["prohibition"]["id"] == "p001"
+    listed = payload(runner.invoke(app, ["--project-dir", str(project), "prohibit", "list"]))
+    assert len(listed["data"]["prohibitions"]) == 1
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    design_payload = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")
+    assert not any(row["brand"] == "Apple" and row["price"] == 2000.0 for row in design_payload["rows"])
+
+    project_removed = tmp_path / "removed"
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "level", "add", "brand", "Dell", "Apple"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "2"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "prohibit", "add", "--when", "brand=Apple", "--when", "price=2000.0"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "prohibit", "remove", "p001"]))
+    payload(runner.invoke(app, ["--project-dir", str(project_removed), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    removed_payload = read_table_payload(project_removed / ".green" / "designs" / "main" / "design.parquet")
+    assert any(row["brand"] == "Apple" and row["price"] == 2000.0 for row in removed_payload["rows"])
+
+
+def test_constraints_are_reported_in_model_diagnostics(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "3"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    constraint = payload(runner.invoke(app, ["--project-dir", str(project), "constraint", "add", "price", "--monotone", "decreasing"]))
+    assert constraint["data"]["constraint"] == {"dimension": "price", "kind": "decreasing"}
+    listed = payload(runner.invoke(app, ["--project-dir", str(project), "constraint", "list"]))
+    assert len(listed["data"]["constraints"]) == 1
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+
+    responses = []
+    for row in read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")["rows"]:
+        responses.append({
+            "respondent_id": "r1",
+            "version": row["version"],
+            "task_id": row["task_id"],
+            "alternative_id": row["alternative_id"],
+            "choice": row["price"] == 2000.0,
+        })
+    data_file = project / "responses.json"
+    design_hash = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"]
+    data_file.write_text(json.dumps({"design_hash": design_hash, "responses": responses}) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "responses.json", "--design", "main", "--name", "field"]))
+    model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl"]))
+    constraint_checks = model["data"]["diagnostics"]["constraints"]
+    assert constraint_checks[0]["dimension"] == "price"
+    assert constraint_checks[0]["valid"] is False
+    assert constraint_checks[0]["violations"]
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "constraint", "remove", "price"]))
+    listed_after = payload(runner.invoke(app, ["--project-dir", str(project), "constraint", "list"]))
+    assert listed_after["data"]["constraints"] == []
+
+
+def test_interactions_and_reference_levels_flow_into_model(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "Apple"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "ram", "--type", "categorical", "--ordered"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "ram", "16GB", "32GB"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "add", "brand", "ram"]))
+    refs = payload(runner.invoke(app, ["--project-dir", str(project), "reference-levels", "set", "brand", "Dell"]))
+    assert refs["data"]["values"] == ["Dell"]
+    interactions = payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "list"]))
+    assert interactions["data"]["interactions"] == [{"dimensions": ["brand", "ram"]}]
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "stub", "--seed", "9", "--respondents", "2"]))
+    model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "stub", "--name", "mnl"]))
+    assert model["data"]["diagnostics"]["interactions"] == [{"dimensions": ["brand", "ram"]}]
+    assert model["data"]["diagnostics"]["reference_levels"] == {"brand": ["Dell"]}
+    partworths = payload(runner.invoke(app, ["--project-dir", str(project), "report", "partworths", "mnl"]))
+    assert any(row.get("interaction") for row in partworths["data"]["partworths"])
+    payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "remove", "brand", "ram"]))
+    assert payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "list"]))["data"]["interactions"] == []
+
+
+def test_generic_conjoint_codegen_and_import_flow(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP", "Lenovo"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "agent",
+                "add",
+                "panel",
+                "--persona",
+                "budget_buyer",
+                "--trait",
+                "segment=budget",
+            ],
+        )
+    )
+    payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "agent",
+                "add",
+                "panel",
+                "--persona",
+                "power_user",
+                "--trait",
+                "segment=performance",
+            ],
+        )
+    )
+    panel = payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "show", "panel"]))
+    assert len(panel["data"]["agent_list"]["agents"]) == 2
+    valid = payload(runner.invoke(app, ["--project-dir", str(project), "validate"]))
+    assert valid["data"]["valid"] is True
+
+    design = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "design",
+                "generate",
+                "--name",
+                "main",
+                "--method",
+                "full-factorial",
+                "--tasks-per-respondent",
+                "12",
+                "--alternatives",
+                "3",
+                "--versions",
+                "1",
+                "--seed",
+                "42",
+            ],
+        )
+    )
+    assert design["data"]["n_rows"] == 3
+    assert (project / ".green" / "designs" / "main" / "design.parquet").exists()
+
+    show_at = payload(runner.invoke(app, ["--project-dir", str(project), "show", "--at", "seq:1"]))
+    assert show_at["data"]["state"]["dimensions"] == {}
+
+    show_design = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))
+    assert show_design["data"]["entity"]["matches"][0]["kind"] == "design"
+
+    described = payload(runner.invoke(app, ["--project-dir", str(project), "describe", ".green/designs/main/design.parquet"]))
+    assert described["data"]["producing_event"]["type"] == "design.generated"
+    assert described["data"]["artifact"]["hash"] == design["data"]["design"]["artifact_hash"]
+
+    current = payload(runner.invoke(app, ["--project-dir", str(project), "status"]))
+    diffed = payload(runner.invoke(app, ["--project-dir", str(project), "diff", "seq:1", f"seq:{current['data']['state']['head_seq']}"]))
+    assert "dimensions" in diffed["data"]["changes"]
+    assert "designs" in diffed["data"]["changes"]
+
+    stub = payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "stub_run", "--seed", "7", "--respondents", "2"]))
+    assert stub["data"]["data"]["n_respondents"] == 2
+    exported = payload(runner.invoke(app, ["--project-dir", str(project), "data", "export", "stub_run", "--format", "csv"]))
+    assert "respondent_id" in exported["data"]["content"]
+    stub_payload = read_table_payload(project / ".green" / "data" / "stub_run" / "responses.parquet")
+    normalized_file = project / "normalized.json"
+    normalized_file.write_text(json.dumps({"design_hash": design["data"]["design"]["artifact_hash"], "responses": stub_payload["responses"]}) + "\n", encoding="utf-8")
+    imported_stub = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "normalized.json", "--design", "main", "--name", "normalized_run"]))
+    assert imported_stub["data"]["data"]["n_response_rows"] == stub["data"]["data"]["n_response_rows"]
+
+    codegen = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main", "--agent-list", "panel"]))
+    assert codegen["artifacts"]["working"].endswith("green_jobs/main")
+    assert codegen["data"]["manifest"]["agent_list"]["name"] == "panel"
+    script = project / "green_jobs" / "main" / "run_survey.py"
+    assert script.exists()
+    text = script.read_text(encoding="utf-8")
+    assert "from edsl import QuestionMultipleChoice, Survey" in text
+    assert "DESIGN_PAYLOAD_HASH" in text
+    assert "import textwrap" in text
+    assert "--humanize" in text
+    assert "scenario_list_method=args.human_scenario_method" in text
+    assert codegen["data"]["manifest"]["humanize"]["argv"] == ["python", "run_survey.py", "--humanize"]
+    py_compile.compile(str(script), doraise=True)
+
+    completed = subprocess.run(
+        ["python", "run_survey.py", "--dry-run"],
+        cwd=project / "green_jobs" / "main",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    results_path = project / "green_jobs" / "main" / "results" / "results.json"
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    assert results["dry_run"] is True
+    assert results["design_hash"] == design["data"]["design"]["artifact_hash"]
+    assert results["responses"]
+    humanized = subprocess.run(
+        ["python", "run_survey.py", "--humanize-dry-run", "--human-survey-name", "Laptop conjoint"],
+        cwd=project / "green_jobs" / "main",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert humanized.returncode == 0, humanized.stderr
+    human_survey_path = project / "green_jobs" / "main" / "results" / "human_survey.json"
+    human_survey = json.loads(human_survey_path.read_text(encoding="utf-8"))
+    assert human_survey["dry_run"] is True
+    assert human_survey["scenario_list_method"] == "ordered"
+    assert human_survey["human_survey"]["respondent_url"].endswith("/dry-run")
+
+    plan = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "field", "--design", "main", "--job-name", "main"]))
+    assert plan["data"]["plan"]["requires_user_approval"] is True
+    assert plan["data"]["plan"]["estimates"]["external_model_calls"] > 0
+    assert plan["artifacts"]["plan"].endswith(".json")
+
+    run_result = runner.invoke(app, ["--project-dir", str(project), "workflow", "phase"])
+    assert payload(run_result)["data"]["phase"] == "data-ready"
+
+    imported = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "data",
+                "import-edsl",
+                "green_jobs/main/results/results.json",
+                "--design",
+                "main",
+                "--name",
+                "field_run_1",
+            ],
+        )
+    )
+    assert imported["data"]["data"]["n_respondents"] == 2
+    assert imported["data"]["data"]["n_response_rows"] > 0
+    assert imported["data"]["data"]["n_agent_traits"] >= 4
+    assert (project / ".green" / "data" / "field_run_1" / "agent_traits.parquet").exists()
+
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field_run_1"]))
+    assert quality["data"]["valid"] is True
+    assert quality["data"]["n_respondents"] == 2
+
+    estimate_plan = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "estimate", "--data", "field_run_1", "--method", "mnl", "--name", "mnl_main"]))
+    assert estimate_plan["data"]["plan"]["requires_user_approval"] is False
+    assert estimate_plan["data"]["plan"]["estimates"]["response_rows"] == imported["data"]["data"]["n_response_rows"]
+    hb_plan = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "estimate", "--data", "field_run_1", "--method", "hb", "--name", "hb_main"]))
+    assert hb_plan["data"]["plan"]["requires_user_approval"] is True
+    assert hb_plan["data"]["plan"]["estimates"]["checkpoint_path"].endswith("checkpoint.json")
+
+    dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_run_1", "--name", "mnl_main", "--dry-run"]))
+    assert dry_run["data"]["dry_run"] is True
+    assert dry_run["data"]["method"] == "mnl-mle"
+    diagnostic_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_run_1", "--name", "mnl_counts", "--method", "choice-counts", "--dry-run"]))
+    assert diagnostic_dry_run["data"]["method"] == "choice-counts"
+    hb_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run_1", "--name", "hb_main", "--iterations", "25", "--seed", "7", "--dry-run"]))
+    assert hb_dry_run["data"]["method"] == "hb-map"
+    assert hb_dry_run["data"]["summary"]["checkpoint_path"].endswith("checkpoint.json")
+    lc_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "latent-class", "--data", "field_run_1", "--name", "lc_main", "--classes", "auto", "--covariates", "segment", "--iterations", "5", "--seed", "7", "--dry-run"]))
+    assert lc_dry_run["data"]["method"] == "latent-class-mnl"
+    assert lc_dry_run["data"]["summary"]["covariates"]["requested"] == ["segment"]
+
+    model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_run_1", "--name", "mnl_main"]))
+    assert model["data"]["model"]["method"] == "mnl-mle"
+    assert model["data"]["diagnostics"]["log_likelihood"] is not None
+    assert (project / ".green" / "models" / "mnl_main" / "coefficients.parquet").exists()
+    hb_model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run_1", "--name", "hb_main", "--iterations", "25", "--seed", "7"]))
+    assert hb_model["data"]["model"]["method"] == "hb-map"
+    assert hb_model["data"]["diagnostics"]["n_respondents"] == 2
+    assert (project / ".green" / "models" / "hb_main" / "checkpoint.json").exists()
+    assert (project / ".green" / "models" / "hb_main" / "respondent_coefficients.parquet").exists()
+    lc_model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "latent-class", "--data", "field_run_1", "--name", "lc_main", "--classes", "auto", "--covariates", "segment", "--iterations", "5", "--seed", "7"]))
+    assert lc_model["data"]["model"]["method"] == "latent-class-mnl"
+    assert lc_model["data"]["diagnostics"]["n_classes"] == 2
+    assert lc_model["data"]["diagnostics"]["covariates"]["available_rows"] >= 1
+    assert (project / ".green" / "models" / "lc_main" / "class_coefficients.parquet").exists()
+    assert (project / ".green" / "models" / "lc_main" / "class_membership.parquet").exists()
+
+    partworths = payload(runner.invoke(app, ["--project-dir", str(project), "report", "partworths", "mnl_main"]))
+    assert partworths["data"]["partworths"]
+    saved_partworths = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "report",
+                "save",
+                "--name",
+                "partworths_main",
+                "--kind",
+                "partworths",
+                "--input",
+                "mnl_main",
+            ],
+        )
+    )
+    assert saved_partworths["artifacts"]["report"].endswith("report.md")
+    assert (project / ".green" / "reports" / "partworths_main" / "report.md").exists()
+
+    importance = payload(runner.invoke(app, ["--project-dir", str(project), "report", "importance", "mnl_main"]))
+    assert importance["data"]["importance"]
+
+    segments = payload(runner.invoke(app, ["--project-dir", str(project), "report", "segments", "mnl_main", "--trait", "segment"]))
+    segment_values = {row["trait_value"] for row in segments["data"]["segments"]}
+    assert segment_values == {"budget", "performance"}
+    assert all(row["partworths"] for row in segments["data"]["segments"])
+
+    saved = payload(
+        runner.invoke(
+            app,
+            [
+                "--project-dir",
+                str(project),
+                "report",
+                "save",
+                "--name",
+                "importance_main",
+                "--kind",
+                "importance",
+                "--input",
+                "mnl_main",
+            ],
+        )
+    )
+    assert saved["artifacts"]["report"].endswith("report.md")
+    assert (project / ".green" / "reports" / "importance_main" / "report.md").exists()
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "create", "main_market"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "add-product", "main_market", "dell", "brand=Dell"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "market", "add-product", "main_market", "hp", "brand=HP"]))
+    simulation = payload(runner.invoke(app, ["--project-dir", str(project), "market", "simulate", "mnl_main", "--market", "main_market"]))
+    products = simulation["data"]["simulation"]["products"]
+    assert len(products) == 2
+    assert abs(sum(row["share"] for row in products) - 1.0) < 1e-9
+    rfc = payload(runner.invoke(app, ["--project-dir", str(project), "market", "simulate", "mnl_main", "--market", "main_market", "--rule", "rfc", "--draws", "25", "--seed", "11"]))
+    rfc_products = rfc["data"]["simulation"]["products"]
+    assert rfc["data"]["simulation"]["draws"] == 25
+    assert rfc["data"]["simulation"]["seed"] == 11
+    assert sum(row["draw_count"] for row in rfc_products) == 25
+
+
+def test_init_stores_description_and_warns_on_code_dir(tmp_path):
+    project = tmp_path / "study"
+    project.mkdir()
+    (project / "app.py").write_text("print('existing code')\n")
+    result = payload(runner.invoke(app, ["--project-dir", str(project), "init", "--description", "Pricing AI add-on"]))
+    assert result["data"]["project"]["description"] == "Pricing AI add-on"
+    assert any(w["code"] == "INIT_IN_CODE_DIR" for w in result["warnings"])
+
+
+def test_project_describe_updates_description(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    described = payload(runner.invoke(app, ["--project-dir", str(project), "project", "describe", "Survey add-on study"]))
+    assert described["data"]["project"]["description"] == "Survey add-on study"
+    shown = payload(runner.invoke(app, ["--project-dir", str(project), "project", "show"]))
+    assert shown["data"]["project"]["description"] == "Survey add-on study"
+
+
+def test_dimension_set_ordered_flips_without_level_loss(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "grade", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "grade", "low", "mid", "high"]))
+    flipped = payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "set-ordered", "grade"]))
+    assert flipped["data"]["ordered"] is True
+    # constraint add should now succeed
+    payload(runner.invoke(app, ["--project-dir", str(project), "constraint", "add", "grade", "--monotone", "increasing"]))
+    listed = payload(runner.invoke(app, ["--project-dir", str(project), "level", "list", "grade"]))
+    assert listed["data"]["levels"] == ["low", "mid", "high"]
+
+
+def test_constraint_tolerance_ignores_numerical_noise(tmp_path):
+    from green.analysis import constraint_diagnostics
+    coefs = [
+        {"dimension": "price", "level": 100, "estimate": 1e-14},
+        {"dimension": "price", "level": 200, "estimate": -2e-14},
+        {"dimension": "price", "level": 300, "estimate": 5e-14},
+    ]
+    diagnostics = constraint_diagnostics(coefs, {"price": {"kind": "decreasing"}}, {"price": {"type": "continuous"}})
+    assert diagnostics[0]["valid"] is True
+    assert diagnostics[0]["violations"] == []
+
+
+def test_agent_add_batch_bulk_loads_panel(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    batch_path = project / "agents.json"
+    batch_path.write_text(json.dumps([
+        {"persona": "alice", "traits": {"segment": "a"}},
+        {"persona": "bob", "traits": {"segment": "b"}},
+        {"persona": "carol", "traits": {"segment": "c"}},
+    ]))
+    result = payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add-batch", "panel", "--from-json", str(batch_path)]))
+    assert result["data"]["n_added"] == 3
+    shown = payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "show", "panel"]))
+    assert len(shown["data"]["agent_list"]["agents"]) == 3
+
+
+def test_codegen_threads_description_and_labels_into_script(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--description", "custom study focus"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical", "--label", "Manufacturer"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "d", "h"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "d", "Dell Computers"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "h", "HP Inc."]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
+    script = (project / "green_jobs" / "main" / "run_survey.py").read_text()
+    assert "custom study focus" in script
+    assert "laptop" not in script  # old hardcoded default must be gone
+    assert "Manufacturer" in script
+    assert "Dell Computers" in script
+
+
+def test_simulate_market_interpolates_continuous_off_grid():
+    # Coefficients: categorical brand, continuous price at 1,2,3 (linear in price).
+    coeffs = {
+        "coefficients": [
+            {"dimension": "brand", "level": "Dell", "estimate": 0.5},
+            {"dimension": "brand", "level": "HP", "estimate": 0.0},
+            {"dimension": "price", "level": 1.0, "estimate": 2.0},
+            {"dimension": "price", "level": 2.0, "estimate": 1.0},
+            {"dimension": "price", "level": 3.0, "estimate": 0.0},
+            # interaction: brand × price at each grid point
+            {"dimension": "brand:price", "level": "Dell|1.0", "estimate": 0.4},
+            {"dimension": "brand:price", "level": "Dell|2.0", "estimate": 0.2},
+            {"dimension": "brand:price", "level": "Dell|3.0", "estimate": 0.0},
+        ]
+    }
+    market = {"products": {"dell_mid": {"brand": "Dell", "price": 1.5}}}
+    dimensions = {
+        "brand": {"type": "categorical"},
+        "price": {"type": "continuous"},
+    }
+    # Without dimensions: main-price and interaction lookups miss → utility = 0.5 (brand only)
+    result_without = simulate_market(coeffs, market)
+    util_without = next(r["utility"] for r in result_without["products"] if r["product"] == "dell_mid")
+    assert abs(util_without - 0.5) < 1e-9
+    # With dimensions: price interpolates to 1.5 (midway between 2.0 and 1.0 → 1.5);
+    # brand:price interaction at 1.5 interpolates to 0.3 (midway between 0.4 and 0.2)
+    result_with = simulate_market(coeffs, market, dimensions=dimensions)
+    util_with = next(r["utility"] for r in result_with["products"] if r["product"] == "dell_mid")
+    assert abs(util_with - (0.5 + 1.5 + 0.3)) < 1e-9
+
+
+def test_design_generate_honors_tasks_per_respondent_subsample(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    # 3 × 3 × 2 = 18 combos, 3 alts → full-factorial needs 6 tasks.
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b", "c"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "size", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "size", "s", "m", "l"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "mode", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "mode", "on", "off"]))
+    # Ask for only 3 tasks — should subsample.
+    result = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "m", "--method", "full-factorial", "--tasks-per-respondent", "3", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    assert result["data"]["design"]["params"]["actual_tasks_per_respondent"] == 3
+    assert result["data"]["design"]["params"]["full_factorial_tasks"] == 6
+    assert any(w["code"] == "TASKS_SUBSAMPLED" for w in result["warnings"])
+
+
+def test_agent_add_auto_generates_short_id(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "A long persona description"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "Another persona"]))
+    shown = payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "show", "panel"]))
+    ids = [a["id"] for a in shown["data"]["agent_list"]["agents"]]
+    assert ids == ["r001", "r002"]
+    personas = [a["persona"] for a in shown["data"]["agent_list"]["agents"]]
+    assert "A long persona description" in personas
+    for a in shown["data"]["agent_list"]["agents"]:
+        assert "persona" not in a["traits"]  # no duplication
+
+
+def test_segments_report_uses_mnl_by_default(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "m", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    # Craft an edsl-style envelope with agents carrying traits.
+    design_rows = read_table_payload(project / ".green" / "designs" / "m" / "design.parquet")["rows"]
+    agents = [
+        {"id": "r001", "persona": "Persona A", "traits": {"segment": "x"}},
+        {"id": "r002", "persona": "Persona B", "traits": {"segment": "y"}},
+    ]
+    responses = []
+    for agent in agents:
+        for row in design_rows:
+            responses.append({
+                "respondent_id": agent["id"],
+                "version": row["version"],
+                "task_id": row["task_id"],
+                "alternative_id": row["alternative_id"],
+                "choice": (row["alternative_id"] == 1 and agent["id"] == "r001") or (row["alternative_id"] == 2 and agent["id"] == "r002"),
+            })
+    envelope = {
+        "design_name": "m",
+        "design_hash": payload(runner.invoke(app, ["--project-dir", str(project), "show", "m"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"],
+        "agents": agents,
+        "responses": responses,
+    }
+    results_path = project / "edsl_results.json"
+    results_path.write_text(json.dumps(envelope))
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", str(results_path), "--design", "m", "--name", "real"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "real", "--name", "mnl"]))
+    result = payload(runner.invoke(app, ["--project-dir", str(project), "report", "segments", "mnl", "--trait", "segment"]))
+    assert result["data"]["method"] == "mnl"
+    for seg in result["data"]["segments"]:
+        assert seg["method"] == "mnl"
+    # Also verify choice-counts mode still works
+    cc = payload(runner.invoke(app, ["--project-dir", str(project), "report", "segments", "mnl", "--trait", "segment", "--method", "choice-counts"]))
+    assert cc["data"]["method"] == "choice-counts"
+
+
+def test_codegen_formats_usd_with_dollar_sign(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--description", "pricing"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1:5", "--unit", "USD", "--grid-count", "3", "--label", "Price"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "m", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "m", "--job-name", "m"]))
+    script = (project / "green_jobs" / "m" / "run_survey.py").read_text()
+    # Run the rendered option_label to confirm
+    import importlib.util, sys
+    path = project / "green_jobs" / "m" / "run_survey.py"
+    spec = importlib.util.spec_from_file_location("gen_usd", path)
+    mod = importlib.util.module_from_spec(spec); sys.modules["gen_usd"] = mod; spec.loader.exec_module(mod)
+    label = mod._format_value("price", 3.0)
+    assert label == "$3.00"
+
+
+def test_plan_field_returns_runtime_range(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    plan = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "field", "--design", "main", "--job-name", "main"]))
+    runtime = plan["data"]["plan"]["estimates"]["runtime_seconds"]
+    assert "lower" in runtime and "upper" in runtime
+    assert runtime["lower"] < runtime["upper"]

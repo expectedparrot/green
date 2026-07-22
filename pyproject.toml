@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "green"
+version = "0.1.0"
+description = "JSON-first CLI for conjoint and preference-measurement studies"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy",
+  "rich",
+  "scipy",
+  "typer",
+  "pyyaml>=6.0"
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+green = "green.cli:main"
+[tool.setuptools.packages.find]
+where = ["."]
+
+[tool.setuptools.package-data]
+green = ["docs_content/*.md", "codegen/templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
