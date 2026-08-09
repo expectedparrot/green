@@ -5,12 +5,15 @@ green infers workflow phase from files and events rather than stored phase metad
 - `no-project`: run `green init`.
 - `definition-empty`: add dimensions.
 - `definition-incomplete`: add missing levels or fix validation issues.
+- `agents-empty` / `agents-populate`: create and populate the respondent list.
 - `design-ready`: run `green design generate`.
 - `fielding-ready`: run `green design codegen`.
 - `awaiting-fielding`: run `green plan field`, get approval, run generated code, import results.
-- `data-ready`: run data quality and estimation.
+- `data-quality`: persist the blocking quality check.
+- `data-invalid`: correct/re-import data or record an explicit exclusion policy.
+- `data-ready`: estimate the validated data.
 - `report-ready`: create reports.
-- `complete`: inspect, export, or iterate.
+- `verification-ready`: assert saved report integrity and freshness.
 
 ## Approval Gates
 
@@ -25,6 +28,11 @@ explicit boundaries:
 2. Ask the user to approve the fielding plan.
 3. Hand the job to `ep run` for EDSL execution.
 4. Normalize and import the returned Results artifact.
+
+Every recommended action contains a copy/paste-safe command, exact `argv`, an
+absolute `cwd`, blockers, the expected state transition, and explicit
+`may_spend_money` and `requires_user_approval` flags. Green commands always
+carry the absolute `--project-dir`.
 
 ## Next Steps
 

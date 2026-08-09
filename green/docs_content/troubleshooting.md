@@ -7,6 +7,25 @@ green errors include machine-readable codes and recovery hints.
 - `INVALID_INPUT`: inspect the command arguments.
 - `VALIDATION_FAILED`: run `green validate` and fix listed issues.
 - `HASH_MISMATCH`: regenerate or restore the artifact.
+- `TASK_CHOICE_COUNT_INVALID`: a task has zero or multiple choices. Missing is not the none option.
+- `REPORT_HASH_MISMATCH`: a saved report changed after Green recorded it.
+
+## Analytic Gates
+
+Run `green data quality <data>` after every import. Green persists the result
+against the data hash, and `green next` blocks estimation while it is missing
+or invalid. MNL, HB, and latent-class estimators fail closed by default.
+
+`--missing-choice-policy drop-task` is the explicit escape hatch. Green records
+the excluded tasks, effective task counts, policy, and pre-fit quality state in
+model diagnostics and saved reports. It never treats a null answer as none.
+
+Use `green report list` for a structured inventory. Assert downstream report
+postconditions with:
+
+```bash
+green validate --require-report partworths --require-report importance --require-report wtp
+```
 
 ## Common Warnings
 

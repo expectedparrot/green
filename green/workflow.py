@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shlex
 
 from .store import Store
 
@@ -14,16 +15,39 @@ def infer_phase(store: Store | None) -> str:
     if store.validate_generic_conjoint_definition():
         return "definition-incomplete"
     if not state["designs"]:
+        if not state["agent_lists"]:
+            return "agents-empty"
+        if not any(item.get("agents") for item in state["agent_lists"].values()):
+            return "agents-populate"
         return "design-ready"
-    if not state["generated"] and not state["plans"]:
-        return "fielding-ready"
     if not state["data"]:
+        if not state["generated"] and not state["plans"]:
+            return "fielding-ready"
         return "awaiting-fielding"
+    if state["data"]:
+        data_name = next(reversed(state["data"]))
+        data_event = state["data"][data_name]
+        quality_path = store.root / data_event["path"] / "quality.json"
+        if not quality_path.exists():
+            return "data-quality"
+        import json
+        quality = json.loads(quality_path.read_text(encoding="utf-8"))
+        if quality.get("data_hash") != data_event.get("artifact_hash") or not quality.get("valid"):
+            return "data-invalid"
     if not state["models"]:
         return "data-ready"
-    if not state["reports"]:
+    required = required_report_kinds(state)
+    saved_kinds = {report.get("kind") for report in state["reports"].values()}
+    if not set(required).issubset(saved_kinds):
         return "report-ready"
-    return "complete"
+    return "verification-ready"
+
+
+def required_report_kinds(state: dict) -> list[str]:
+    required = ["partworths", "importance"]
+    if any(item.get("type") == "continuous" for item in state.get("dimensions", {}).values()):
+        required.append("wtp")
+    return required
 
 
 def counts(store: Store | None) -> dict:
@@ -50,7 +74,18 @@ def _step(label: str, command: str, reason: str, *, kind: str = "command", requi
         "reason": reason,
         "kind": kind,
         "requires_user_approval": requires_user_approval,
+        "may_spend_money": requires_user_approval,
+        "expected_state_transition": reason,
     }
+
+
+def _bind_step(step: dict, store: Store | None) -> dict:
+    if not store:
+        return {**step, "argv": shlex.split(step["command"]), "cwd": str(Path.cwd())}
+    argv = shlex.split(step["command"])
+    if argv and argv[0] == "green" and "--project-dir" not in argv:
+        argv = ["green", "--project-dir", str(store.root), *argv[1:]]
+    return {**step, "argv": argv, "command": shlex.join(argv), "cwd": str(store.root)}
 
 
 def next_steps(phase: str, store: Store | None = None) -> list[dict]:
@@ -70,6 +105,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
     data_name = next(reversed(data), "field_run_1") if data else "field_run_1"
     model_name = next(reversed(models), "mnl_main") if models else "mnl_main"
     job_name = next(reversed(generated), design_name) if generated else design_name
+    agent_list_name = next(reversed(state.get("agent_lists", {})), "panel") if state.get("agent_lists") else "panel"
 
     if phase == "awaiting-fielding" and generated:
         generated_item = generated[job_name]
@@ -78,14 +114,18 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         raw_results_path = Path(work_dir) / "results" / "edsl_results.json"
         jobs_path = Path(work_dir) / "jobs.json"
         if store and (store.root / results_path).exists():
-            return [_step("Import completed fielding results", f"green data import-edsl {results_path} --design {design_name} --name field_run_1", "Bring the completed EDSL run back into Green.")]
+            return [_bind_step(_step("Import completed fielding results", f"green data import-edsl {results_path} --design {design_name} --name field_run_1", "Bring the completed EDSL run back into Green."), store)]
         if store and (store.root / raw_results_path).exists():
-            return [_step("Normalize EDSL results", f"python {work_dir}/run_survey.py --normalize-results {raw_results_path} --output {results_path}", "Convert the native EDSL Results artifact into Green's design-bound response contract.")]
+            return [_bind_step(_step("Normalize EDSL results", f"python {work_dir}/run_survey.py --normalize-results {raw_results_path} --output {results_path}", "Convert the native EDSL Results artifact into Green's design-bound response contract."), store)]
         if plans:
             if store and not (store.root / jobs_path).exists():
-                return [_step("Build EDSL job artifact", f"python {work_dir}/run_survey.py --build-job {jobs_path}", "Materialize the inspectable EDSL Jobs JSON without making model calls.")]
-            return [_step("Run approved EDSL fielding job", f"ep run --jobs {jobs_path} --output {raw_results_path}", "Execute the inspected EDSL job described by the approved fielding plan.", kind="external_run", requires_user_approval=True)]
-        return [_step("Review fielding plan", f"green plan field --design {design_name} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command.")]
+                return [_bind_step(_step("Build EDSL job artifact", f"python {work_dir}/run_survey.py --build-job {jobs_path}", "Materialize the inspectable EDSL Jobs JSON without making model calls."), store)]
+            return [_bind_step(_step("Run approved EDSL fielding job", f"ep run --jobs {jobs_path} --output {raw_results_path}", "Execute the inspected EDSL job described by the approved fielding plan.", kind="external_run", requires_user_approval=True), store)]
+        return [_bind_step(_step("Review fielding plan", f"green plan field --design {design_name} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command."), store)]
+
+    required_reports = required_report_kinds(state)
+    saved_kinds = {item.get("kind") for item in state.get("reports", {}).values()}
+    missing_report = next((kind for kind in required_reports if kind not in saved_kinds), None)
 
     steps = {
         "no-project": [
@@ -98,22 +138,34 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
             _step("Add levels", f"green level add {incomplete_dimension} level_a level_b", "Categorical dimensions need at least two levels; replace the suggested labels with real values.", kind="user_input")
         ],
         "design-ready": [
-            _step("Generate design", "green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42", "The definition is valid and needs a fielding design.")
+            _step("Generate design", "green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 2 --versions 1 --seed 42", "The definition is valid and needs a deterministic fielding design; two alternatives remain valid for the smallest supported profile space.")
+        ],
+        "agents-empty": [
+            _step("Create agent list", "green agent-list create panel", "Create the respondent panel before adding agents.")
+        ],
+        "agents-populate": [
+            _step("Add first respondent", f"green agent add {agent_list_name} --persona 'Target respondent' --trait segment=general", "Populate the existing agent list; customize the persona and traits for the target population.", kind="user_input")
         ],
         "fielding-ready": [
-            _step("Generate EDSL job", f"green design codegen {design_name} --job-name {design_name}", "Create an inspectable EDSL fielding job and handoff manifest.")
+            _step("Generate EDSL job", f"green design codegen {design_name} --job-name {design_name} --agent-list {agent_list_name}", "Create an inspectable EDSL fielding job and handoff manifest.")
         ],
         "data-ready": [
-            _step("Check estimation inputs", f"green estimate mnl --data {data_name} --name mnl_main --dry-run", "Validate model inputs before fitting the local baseline.")
+            _step("Estimate MNL baseline", f"green estimate mnl --data {data_name} --name mnl_main", "Fit the local pooled baseline after the persisted quality gate passes.")
+        ],
+        "data-quality": [
+            _step("Validate imported choice data", f"green data quality {data_name}", "Persist the blocking quality postcondition before estimation.")
+        ],
+        "data-invalid": [
+            _step("Re-check invalid choice data", f"green data quality {data_name}", "Estimation is blocked. Correct and re-import results, or explicitly choose --missing-choice-policy drop-task.", kind="blocked")
         ],
         "report-ready": [
-            _step("Save report", f"green report save --name importance_main --kind importance --input {model_name}", "Persist a report artifact.")
+            _step("Save report", f"green report save --name {model_name}_{missing_report} --kind {missing_report} --input {model_name}", "Persist the next required analytic artifact with model provenance.")
         ],
-        "complete": [
-            _step("Inspect completed study", "green status", "Review artifacts and possible iterations.")
+        "verification-ready": [
+            _step("Verify completed analysis", "green validate " + " ".join(f"--require-report {kind}" for kind in required_reports), "Assert report integrity, freshness, and required analytic coverage.")
         ],
     }
-    return steps.get(phase, [])
+    return [_bind_step(step, store) for step in steps.get(phase, [])]
 
 
 def checklist(phase: str) -> list[str]:
@@ -121,12 +173,16 @@ def checklist(phase: str) -> list[str]:
         "no-project": ["Run `green init`.", "Run `green status` inside the project."],
         "definition-empty": ["Add dimensions.", "Add levels for categorical dimensions.", "Run `green validate`."],
         "definition-incomplete": ["Resolve validation issues.", "Run `green validate`."],
+        "agents-empty": ["Create the respondent agent list before adding agents."],
+        "agents-populate": ["Add target respondent personas and traits to the existing list."],
         "design-ready": ["Generate a design.", "Inspect and validate the design.", "Generate fielding code."],
         "fielding-ready": ["Run `green design codegen`.", "Inspect generated files.", "Run `green plan field`."],
         "awaiting-fielding": ["Get user approval for the plan.", "Run generated fielding command.", "Import results."],
+        "data-quality": ["Run the canonical data-quality gate.", "Do not estimate until it passes."],
+        "data-invalid": ["Estimation is blocked.", "Correct and re-import results or explicitly record a missing-choice policy."],
         "data-ready": ["Run data quality checks.", "Run estimation dry-run.", "Estimate a model."],
         "report-ready": ["Generate report data.", "Save a report artifact."],
-        "complete": ["Inspect outputs.", "Export data or iterate on the study."],
+        "verification-ready": ["Verify required saved reports.", "Hand off the validated artifacts."],
     }
     return items.get(phase, [])
 
@@ -134,12 +190,20 @@ def checklist(phase: str) -> list[str]:
 def phase_state(store: Store | None) -> dict:
     phase = infer_phase(store)
     state = store.state() if store and store.exists() else {}
+    blockers = []
+    if phase == "data-invalid" and store:
+        data_name = next(reversed(state["data"]))
+        data_event = state["data"][data_name]
+        import json
+        quality = json.loads((store.root / data_event["path"] / "quality.json").read_text(encoding="utf-8"))
+        blockers = quality.get("blocking_issues", [])
     return {
         "phase": phase,
         "project_exists": bool(store and store.exists()),
         "counts": counts(store),
         "head_seq": state.get("head_seq", 0),
         "checklist": checklist(phase),
+        "blockers": blockers,
         "recommended_next_steps": next_steps(phase, store),
     }
 

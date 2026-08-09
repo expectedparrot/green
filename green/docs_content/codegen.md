@@ -42,6 +42,7 @@ The canonical handoff is:
 
 ```bash
 python green_jobs/main/run_survey.py --build-job green_jobs/main/jobs.json
+ep jobs cost green_jobs/main/jobs.json
 ep run --jobs green_jobs/main/jobs.json --output green_jobs/main/results/edsl_results.json
 python green_jobs/main/run_survey.py --normalize-results green_jobs/main/results/edsl_results.json --output green_jobs/main/results/results.json
 green data import-edsl green_jobs/main/results/results.json --design main --name field_run_1

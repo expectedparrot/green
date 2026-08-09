@@ -498,9 +498,9 @@ For full options, run `green <subcommand> --help`.
 | **Definition** | `dimension add/list/remove`, `level add/list/rename/remove`, `option none --enable/--disable`, `prohibit add/list/remove`, `constraint add/list/remove`, `interaction add/list/remove`, `reference-levels set` |
 | **Agents** | `agent-list create/list/show/clone/delete`, `agent add/remove` |
 | **Design + fielding** | `design generate/inspect/validate/codegen/delete`, `plan field`, `simulate stub` |
-| **Data** | `data import`, `data import-edsl`, `data quality`, `data export`, `data delete` |
-| **Estimation** | `plan estimate`, `estimate mnl/hb/latent-class/diagnose/delete` |
-| **Reports** | `report partworths/importance/wtp/segments/save` |
+| **Data** | `data import`, `data import-edsl`, `data quality` (blocking gate), `data export`, `data delete` |
+| **Estimation** | `plan estimate`, `estimate mnl/hb/latent-class/diagnose/delete` (`--missing-choice-policy drop-task` is explicit) |
+| **Reports** | `report partworths/importance/wtp/segments/save/list/delete`, `validate --require-report` |
 | **Markets** | `market create`, `market add-product`, `market simulate/sensitivity/optimize` |
 | **Docs** | `docs list`, `docs show <topic>`, `docs search <query>` |
 

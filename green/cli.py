@@ -16,9 +16,10 @@ from .codegen.edsl import build_design_payload_for_codegen, generate_edsl_script
 from .docs import DOCS, load_doc, search_docs
 from .errors import AlreadyExists, GreenError, InvalidInput, NotFound, ValidationFailed
 from .output import fail, finish
+from .quality import apply_missing_choice_policy, evaluate_choice_quality
 from .schemas import read_table_payload, write_table_payload
 from .store import Store, file_hash, sha256_bytes, utc_now, validate_name, write_json
-from .workflow import phase_state
+from .workflow import phase_state, required_report_kinds
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 dimension_app = typer.Typer(no_args_is_help=True)
@@ -439,7 +440,7 @@ def next_command(ctx: typer.Context) -> None:
         finish(
             "green next",
             store.root if store else None,
-            {"phase": workflow["phase"], "action": actions[0] if actions else None, "checklist": workflow["checklist"]},
+            {"phase": workflow["phase"], "blockers": workflow.get("blockers", []), "recommended": actions[0] if actions else None, "action": actions[0] if actions else None, "checklist": workflow["checklist"]},
             next_steps=actions[:1],
             human=opts.human,
         )
@@ -463,20 +464,28 @@ def show(ctx: typer.Context, name: str | None = typer.Argument(None), at: str | 
 
 
 @app.command("validate")
-def validate(ctx: typer.Context) -> None:
+def validate(ctx: typer.Context, require_report: list[str] = typer.Option(None, "--require-report")) -> None:
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
         chain_issues = store.validate_event_chain()
         definition_issues = store.validate_generic_conjoint_definition()
         artifact_issues, artifact_warnings = validate_artifact_events(store)
-        issues = chain_issues + definition_issues + artifact_issues
+        report_check = report_inventory(store, required=require_report or []) if require_report else None
+        report_issues = report_check["issues"] if report_check else []
+        issues = chain_issues + definition_issues + artifact_issues + report_issues
         warnings = []
         for name, design in store.state()["designs"].items():
             meta_path = store.root / design["path"] / "meta.json"
             if not meta_path.exists():
                 warnings.append({"code": "MISSING_DESIGN_META", "message": f"Missing meta for design {name}."})
         warnings.extend(artifact_warnings)
+        if report_issues:
+            raise ValidationFailed(
+                "Required report verification failed.",
+                {"reports": report_check, "issues": report_issues},
+                "Run `green report list`, regenerate missing or stale reports, and retry validation.",
+            )
         finish(
             "green validate",
             store.root,
@@ -487,6 +496,7 @@ def validate(ctx: typer.Context) -> None:
                     "event_chain": {"valid": not chain_issues, "issues": chain_issues},
                     "definition": {"valid": not definition_issues, "issues": definition_issues},
                     "artifacts": {"valid": not artifact_issues, "issues": artifact_issues},
+                    "reports": report_check or {"valid": True, "issues": [], "required": []},
                 },
             },
             warnings=warnings,
@@ -1357,9 +1367,12 @@ def design_codegen(
             "files": [],
             "handoff": {
                 "protocol": "green-edsl-handoff-v1",
+                "ep_compatibility": {"cost_syntax": "ep jobs cost OBJECT_PATH", "run_syntax": "ep run --jobs OBJECT_PATH --output RESULTS_PATH"},
                 "build": {"argv": ["python", str(work_rel / "run_survey.py"), "--build-job", str(work_rel / "jobs.json")], "expected_outputs": [str(work_rel / "jobs.json")]},
+                "cost": {"argv": ["ep", "jobs", "cost", str(work_rel / "jobs.json")], "requires_user_approval": False, "may_spend_money": False},
                 "execute": {"argv": ["ep", "run", "--jobs", str(work_rel / "jobs.json"), "--output", str(work_rel / "results" / "edsl_results.json")], "expected_outputs": [str(work_rel / "results" / "edsl_results.json")], "requires_user_approval": True},
                 "normalize": {"argv": ["python", str(work_rel / "run_survey.py"), "--normalize-results", str(work_rel / "results" / "edsl_results.json"), "--output", str(work_rel / "results" / "results.json")], "expected_outputs": [str(work_rel / "results" / "results.json")]},
+                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(work_rel / "results" / "results.json"), "--design", name, "--name", "field_run_1"], "expected_event": "data.imported"},
             },
             "run": {"cwd": str(work_rel), "argv": ["python", "run_survey.py"], "expected_outputs": [str(work_rel / "results" / "results.json")], "note": "Compatibility shortcut; the canonical agent handoff is handoff.build/execute/normalize."},
             "humanize": {"cwd": str(work_rel), "argv": ["python", "run_survey.py", "--humanize"], "expected_outputs": [str(work_rel / "results" / "human_survey.json")]},
@@ -1477,8 +1490,10 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
             },
             "commands": [
                 {"stage": "build", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--build-job", f"green_jobs/{job}/jobs.json"], "expected_outputs": [f"green_jobs/{job}/jobs.json"], "requires_user_approval": False},
+                {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", f"green_jobs/{job}/jobs.json"], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
                 {"stage": "execute", "cwd": ".", "argv": ["ep", "run", "--jobs", f"green_jobs/{job}/jobs.json", "--output", f"green_jobs/{job}/results/edsl_results.json"], "expected_outputs": [f"green_jobs/{job}/results/edsl_results.json"], "requires_user_approval": True},
                 {"stage": "normalize", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--normalize-results", f"green_jobs/{job}/results/edsl_results.json", "--output", f"green_jobs/{job}/results/results.json"], "expected_outputs": [f"green_jobs/{job}/results/results.json"], "requires_user_approval": False},
+                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results/results.json", "--design", design, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
             ],
             "record_after": {"command": f"green data import-edsl green_jobs/{job}/results/results.json --design {design} --name field_run_1"},
         }
@@ -1500,6 +1515,9 @@ def plan_estimate(ctx: typer.Context, data: str = typer.Option(..., "--data"), m
         store = store_from_ctx(ctx)
         validate_name(name, "model")
         data_event = require_data_event(store, data)
+        quality = quality_for_data(store, data_event)
+        if not quality["valid"]:
+            raise ValidationFailed("Cannot plan estimation for data with blocking quality issues.", {"blocking_issues": quality["blocking_issues"]}, "Correct the data or invoke an estimator with an explicit missing-choice policy.")
         responses = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
         respondent_ids = respondent_ids_from_responses(responses)
         task_keys = {(row.get("respondent_id"), row.get("version"), row.get("task_id")) for row in responses}
@@ -1565,6 +1583,22 @@ def read_artifact_json(store: Store, rel_path: str | Path, filename: str) -> dic
 
 def respondent_ids_from_responses(responses: list[dict]) -> list[str]:
     return sorted({str(row.get("respondent_id")) for row in responses if isinstance(row, dict) and row.get("respondent_id")})
+
+
+def quality_for_data(store: Store, data_event: dict) -> dict:
+    design_name = (data_event.get("design_ref") or {}).get("name")
+    if not design_name:
+        raise ValidationFailed("Data set has no design reference.", {"data": data_event.get("name")})
+    design_event = store.require_design(design_name)
+    design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
+    responses = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
+    return evaluate_choice_quality(design_payload, responses)
+
+
+def estimation_responses(store: Store, data_event: dict, responses_payload: dict, policy: str | None) -> tuple[dict, dict]:
+    quality = quality_for_data(store, data_event)
+    filtered, coverage = apply_missing_choice_policy(responses_payload.get("responses", []), quality, policy)
+    return {**responses_payload, "responses": filtered}, coverage
 
 
 def write_response_data_artifact(store: Store, name: str, responses: list[dict], source: str, source_hash: str, design: str, design_hash: str, command: str, event_type: str, extra_meta: dict | None = None) -> dict:
@@ -1780,68 +1814,10 @@ def data_quality(ctx: typer.Context, name: str) -> None:
     try:
         store = store_from_ctx(ctx)
         data_event = require_data_event(store, name)
-        payload = read_artifact_json(store, data_event["path"], "responses.parquet")
-        responses = payload.get("responses", [])
-        respondent_ids = {row.get("respondent_id") for row in responses if isinstance(row, dict)}
-        choice_rows = [row for row in responses if row.get("choice")]
-        task_keys = {(row.get("respondent_id"), row.get("version"), row.get("task_id")) for row in choice_rows}
-        issues = []
-        warnings = []
-        if not responses:
-            issues.append({"code": "NO_RESPONSES", "message": "No response rows found."})
-        if not choice_rows:
-            issues.append({"code": "NO_CHOICES", "message": "No chosen alternatives found."})
-        design_ref = data_event.get("design_ref") or {}
-        design_name = design_ref.get("name")
-        expected_design_keys = set()
-        expected_tasks = set()
-        if design_name:
-            design_event = store.require_design(design_name)
-            design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
-            for row in design_payload.get("rows", []):
-                key = (int(row["version"]), int(row["task_id"]), int(row["alternative_id"]))
-                expected_design_keys.add(key)
-                expected_tasks.add((int(row["version"]), int(row["task_id"])))
-        grouped: dict[tuple[str, int, int], list[dict]] = {}
-        seen_rows = set()
-        for row in responses:
-            try:
-                respondent_id = str(row["respondent_id"])
-                version = int(row["version"])
-                task_id = int(row["task_id"])
-                alternative_id = int(row["alternative_id"])
-            except (KeyError, TypeError, ValueError):
-                issues.append({"code": "MALFORMED_RESPONSE_ROW", "message": "Response row is missing respondent_id, version, task_id, or alternative_id.", "row": row})
-                continue
-            design_key = (version, task_id, alternative_id)
-            if expected_design_keys and design_key not in expected_design_keys:
-                issues.append({"code": "UNKNOWN_ALTERNATIVE", "message": "Response references an alternative that is not in the design.", "row": row})
-            response_key = (respondent_id, version, task_id, alternative_id)
-            if response_key in seen_rows:
-                issues.append({"code": "DUPLICATE_RESPONSE_ROW", "message": "Duplicate respondent/task/alternative response row.", "row": row})
-            seen_rows.add(response_key)
-            grouped.setdefault((respondent_id, version, task_id), []).append(row)
-            if "response_time" not in row:
-                warnings.append({"code": "MISSING_RESPONSE_TIME", "message": "Response row has no response_time field.", "respondent_id": respondent_id, "version": version, "task_id": task_id, "alternative_id": alternative_id})
-        for key, rows in sorted(grouped.items()):
-            chosen_count = sum(1 for row in rows if row.get("choice"))
-            if chosen_count != 1:
-                issues.append({"code": "INVALID_CHOICE_COUNT", "message": "Each respondent task must have exactly one chosen alternative.", "respondent_task": key, "chosen_count": chosen_count})
-        if expected_tasks and respondent_ids:
-            for respondent_id in sorted(str(rid) for rid in respondent_ids if rid):
-                observed_tasks = {(int(row["version"]), int(row["task_id"])) for row in responses if str(row.get("respondent_id")) == respondent_id and "version" in row and "task_id" in row}
-                missing = sorted(expected_tasks - observed_tasks)
-                if missing:
-                    issues.append({"code": "MISSING_TASKS", "message": "Respondent is missing one or more design tasks.", "respondent_id": respondent_id, "missing_tasks": missing})
-        summary = {
-            "valid": not issues,
-            "issues": issues,
-            "n_response_rows": len(responses),
-            "n_respondents": len({rid for rid in respondent_ids if rid}),
-            "n_choice_rows": len(choice_rows),
-            "n_respondent_tasks": len(task_keys),
-        }
-        finish("green data quality", store.root, summary, warnings=warnings[:20], next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        summary = quality_for_data(store, data_event)
+        quality_path = store.root / data_event["path"] / "quality.json"
+        write_json(quality_path, {**summary, "data_hash": data_event["artifact_hash"], "checked_at": utc_now()})
+        finish("green data quality", store.root, summary, artifacts={"quality": str(quality_path)}, warnings=summary["warnings"], next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green data quality", None, exc, opts.human)
 
@@ -1891,6 +1867,7 @@ def estimate_mnl(
     name: str = typer.Option(..., "--name"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     method: str = typer.Option("mle", "--method"),
+    missing_choice_policy: str | None = typer.Option(None, "--missing-choice-policy"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -1909,13 +1886,14 @@ def estimate_mnl(
         design_event = store.require_design(design_name)
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
+        responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
         current_state = store.state()
         analysis = fit_mnl(design_payload, responses_payload, current_state.get("interactions", {})) if method == "mle" else estimate_choice_counts(design_payload, responses_payload, current_state.get("interactions", {}))
         if dry_run:
             finish(
                 "green estimate mnl",
                 store.root,
-                {"dry_run": True, "method": analysis["method"], "would_create": name, "summary": {k: analysis[k] for k in ["n_response_rows", "dimensions"]}},
+                {"dry_run": True, "method": analysis["method"], "would_create": name, "summary": {**{k: analysis[k] for k in ["n_response_rows", "dimensions"]}, "coverage": coverage}},
                 next_steps=phase_state(store)["recommended_next_steps"],
                 human=opts.human,
             )
@@ -1938,6 +1916,7 @@ def estimate_mnl(
             "constraints": constraint_checks,
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
             "reference_levels": current_state.get("reference_levels", {}),
+            "coverage": coverage,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -1950,12 +1929,13 @@ def estimate_mnl(
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
             "path": str(rel_dir),
+            "coverage": coverage,
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             "green estimate mnl",
             "model.estimated",
-            {"name": name, "method": analysis["method"], "params": {"method": method}, "data_ref": meta["data_ref"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "method": analysis["method"], "params": {"method": method, "missing_choice_policy": coverage["missing_choice_policy"]}, "data_ref": meta["data_ref"], "design_ref": design_ref, "coverage": coverage, "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
@@ -1973,6 +1953,7 @@ def estimate_hb(
     seed: int = typer.Option(1, "--seed"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     resume: bool = typer.Option(False, "--resume"),
+    missing_choice_policy: str | None = typer.Option(None, "--missing-choice-policy"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -1991,6 +1972,7 @@ def estimate_hb(
         design_event = store.require_design(design_name)
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
+        responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
         respondents = respondent_ids_from_responses(responses_payload.get("responses", []))
         checkpoint_path = store.root / ".green" / "models" / name / "checkpoint.json"
         if dry_run:
@@ -2007,6 +1989,7 @@ def estimate_hb(
                         "iterations": iterations,
                         "seed": seed,
                         "checkpoint_path": str(Path(".green") / "models" / name / "checkpoint.json"),
+                        "coverage": coverage,
                     },
                 },
                 next_steps=phase_state(store)["recommended_next_steps"],
@@ -2058,6 +2041,7 @@ def estimate_hb(
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
             "reference_levels": current_state.get("reference_levels", {}),
             "resumed": bool(resume),
+            "coverage": coverage,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -2082,12 +2066,13 @@ def estimate_hb(
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
             "path": str(rel_dir),
+            "coverage": coverage,
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             "green estimate hb",
             "model.estimated",
-            {"name": name, "method": analysis["method"], "params": {"iterations": iterations, "seed": seed, "resume": resume}, "data_ref": meta["data_ref"], "seed": seed, "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "method": analysis["method"], "params": {"iterations": iterations, "seed": seed, "resume": resume, "missing_choice_policy": coverage["missing_choice_policy"]}, "data_ref": meta["data_ref"], "design_ref": design_ref, "coverage": coverage, "seed": seed, "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
@@ -2107,6 +2092,7 @@ def estimate_latent_class(
     iterations: int = typer.Option(100, "--iterations"),
     seed: int = typer.Option(1, "--seed"),
     dry_run: bool = typer.Option(False, "--dry-run"),
+    missing_choice_policy: str | None = typer.Option(None, "--missing-choice-policy"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -2135,6 +2121,7 @@ def estimate_latent_class(
         design_event = store.require_design(design_name)
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
+        responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
         respondents = respondent_ids_from_responses(responses_payload.get("responses", []))
         covariate_names = [item.strip() for item in (covariates or "").split(",") if item.strip()]
         traits_payload = {}
@@ -2161,6 +2148,7 @@ def estimate_latent_class(
                         "iterations": iterations,
                         "seed": seed,
                         "covariates": covariate_summary,
+                        "coverage": coverage,
                     },
                 },
                 next_steps=phase_state(store)["recommended_next_steps"],
@@ -2195,6 +2183,7 @@ def estimate_latent_class(
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
             "reference_levels": current_state.get("reference_levels", {}),
             "covariates": covariate_summary,
+            "coverage": coverage,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -2208,12 +2197,13 @@ def estimate_latent_class(
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
             "path": str(rel_dir),
+            "coverage": coverage,
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             "green estimate latent-class",
             "model.estimated",
-            {"name": name, "method": analysis["method"], "params": {"classes": classes, "iterations": iterations, "seed": seed, "covariates": covariate_names}, "data_ref": meta["data_ref"], "seed": seed, "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "method": analysis["method"], "params": {"classes": classes, "iterations": iterations, "seed": seed, "covariates": covariate_names, "missing_choice_policy": coverage["missing_choice_policy"]}, "data_ref": meta["data_ref"], "design_ref": design_ref, "coverage": coverage, "seed": seed, "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
@@ -2257,7 +2247,8 @@ def report_partworths(ctx: typer.Context, model: str, attribute: str | None = ty
         coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         if attribute:
             coeffs = [row for row in coeffs if row["dimension"] == attribute]
-        finish("green report partworths", store.root, {"model": model, "partworths": coeffs}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
+        finish("green report partworths", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "partworths": coeffs}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report partworths", None, exc, opts.human)
 
@@ -2269,7 +2260,7 @@ def report_importance(ctx: typer.Context, model: str) -> None:
         store = store_from_ctx(ctx)
         model_event = require_model_event(store, model)
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
-        finish("green report importance", store.root, {"model": model, "importance": diagnostics.get("importance", [])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report importance", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "importance": diagnostics.get("importance", [])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report importance", None, exc, opts.human)
 
@@ -2304,6 +2295,8 @@ def report_segments(
 
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
+        policy = (model_event.get("params") or {}).get("missing_choice_policy")
+        responses_payload, _ = estimation_responses(store, data_event, responses_payload, policy if policy != "fail" else None)
         traits_payload = read_table_payload(traits_path, row_key="traits")
         respondent_ids_by_value: dict[str, set[str]] = {}
         for row in traits_payload.get("traits", []):
@@ -2429,28 +2422,33 @@ def report_wtp(
         resolved_price_dimension = infer_price_dimension(dimensions, price_dimension)
         coefficients = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         payload = calculate_wtp(coefficients, dimensions, resolved_price_dimension, attribute)
-        finish("green report wtp", store.root, {"model": model, **payload}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
+        finish("green report wtp", store.root, {"model": model, "coverage": diagnostics.get("coverage"), **payload}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report wtp", None, exc, opts.human)
 
 
 def report_payload(store: Store, kind: str, input_name: str, attribute: str | None = None) -> dict:
+    model_event = require_model_event(store, input_name)
+    diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
+    provenance = {
+        "model_ref": {"name": input_name, "hash": model_event["artifact_hash"]},
+        "data_ref": model_event.get("data_ref"),
+        "design_ref": model_event.get("design_ref"),
+        "coverage": diagnostics.get("coverage") or model_event.get("coverage"),
+    }
     if kind == "importance":
-        model_event = require_model_event(store, input_name)
-        diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
-        return {"kind": kind, "input": input_name, "importance": diagnostics.get("importance", [])}
+        return {"kind": kind, "input": input_name, "provenance": provenance, "importance": diagnostics.get("importance", [])}
     if kind == "partworths":
-        model_event = require_model_event(store, input_name)
         coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         if attribute:
             coeffs = [row for row in coeffs if row["dimension"] == attribute]
-        return {"kind": kind, "input": input_name, "attribute": attribute, "partworths": coeffs}
+        return {"kind": kind, "input": input_name, "attribute": attribute, "provenance": provenance, "partworths": coeffs}
     if kind == "wtp":
-        model_event = require_model_event(store, input_name)
         dimensions = store.state().get("dimensions", {})
         price_dimension = infer_price_dimension(dimensions, None)
         coefficients = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
-        return {"kind": kind, "input": input_name, "attribute": attribute, **calculate_wtp(coefficients, dimensions, price_dimension, attribute)}
+        return {"kind": kind, "input": input_name, "attribute": attribute, "provenance": provenance, **calculate_wtp(coefficients, dimensions, price_dimension, attribute)}
     raise InvalidInput("Report kind is not implemented in this milestone.", {"kind": kind}, "Use `importance`, `partworths`, or `wtp`.")
 
 
@@ -2513,18 +2511,128 @@ def report_save(
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
             "path": str(rel_dir),
+            "input_hash": payload["provenance"]["model_ref"]["hash"],
+            "data_ref": payload["provenance"].get("data_ref"),
+            "design_ref": payload["provenance"].get("design_ref"),
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             "green report save",
             "report.generated",
-            {"name": name, "kind": kind, "params": {"attribute": attribute}, "input_ref": input_name, "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "kind": kind, "params": {"attribute": attribute}, "input_ref": input_name, "input_hash": meta["input_hash"], "data_ref": meta["data_ref"], "design_ref": meta["design_ref"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
         finish("green report save", store.root, {"report": meta, "data": payload}, artifacts={"report": str(abs_dir / "report.md"), "data": str(abs_dir / "data.json")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report save", None, exc, opts.human)
+
+
+def report_inventory(store: Store, required: list[str] | None = None) -> dict:
+    state = store.state()
+    source_events = {
+        event.get("payload", {}).get("name"): event.get("seq")
+        for event in store.read_events()
+        if event.get("type") == "report.generated"
+    }
+    records = []
+    issues = []
+    for name, event in sorted(state.get("reports", {}).items()):
+        data_path = store.root / event["path"] / "data.json"
+        model = state.get("models", {}).get(event.get("input_ref"))
+        model_data_ref = (model or {}).get("data_ref") or {}
+        model_design_ref = (model or {}).get("design_ref") or {}
+        current_data = state.get("data", {}).get(model_data_ref.get("name"))
+        current_design = state.get("designs", {}).get(model_design_ref.get("name"))
+        data_fresh = bool(current_data and current_data.get("artifact_hash") == model_data_ref.get("hash"))
+        design_fresh = bool(current_design and current_design.get("artifact_hash") == model_design_ref.get("hash"))
+        quality_valid = False
+        if current_data:
+            quality_path = store.root / current_data["path"] / "quality.json"
+            if quality_path.exists():
+                try:
+                    quality_payload = json.loads(quality_path.read_text(encoding="utf-8"))
+                    quality_valid = bool(quality_payload.get("valid") and quality_payload.get("data_hash") == current_data.get("artifact_hash"))
+                except json.JSONDecodeError:
+                    quality_valid = False
+        model_converged = False
+        if model:
+            diagnostics_path = store.root / model["path"] / "diagnostics.json"
+            if diagnostics_path.exists():
+                diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+                model_converged = diagnostics.get("converged") is not False
+        exists = data_path.exists()
+        nonempty = exists and data_path.stat().st_size > 0
+        observed_hash = file_hash(data_path) if nonempty else None
+        integrity_ok = observed_hash == event.get("artifact_hash")
+        fresh = bool(model and event.get("input_hash") == model.get("artifact_hash"))
+        record = {
+            "name": name,
+            "kind": event.get("kind"),
+            "estimation_run": event.get("input_ref"),
+            "path": str(data_path.resolve()),
+            "format": "json",
+            "exists": exists,
+            "nonempty": nonempty,
+            "fresh": fresh,
+            "data_fresh": data_fresh,
+            "design_fresh": design_fresh,
+            "quality_valid": quality_valid,
+            "model_converged": model_converged,
+            "integrity_ok": integrity_ok,
+            "source_event": source_events.get(name),
+            "content_hash": event.get("artifact_hash"),
+            "observed_hash": observed_hash,
+            "model_hash": event.get("input_hash"),
+            "data_ref": event.get("data_ref"),
+            "design_ref": event.get("design_ref"),
+        }
+        records.append(record)
+        if not exists or not nonempty:
+            issues.append({"code": "REPORT_MISSING_OR_EMPTY", "report": name, "path": str(data_path)})
+        elif not integrity_ok:
+            issues.append({"code": "REPORT_HASH_MISMATCH", "report": name, "expected": event.get("artifact_hash"), "observed": observed_hash})
+        if not fresh:
+            issues.append({"code": "REPORT_STALE", "report": name, "model": event.get("input_ref")})
+        if not data_fresh:
+            issues.append({"code": "REPORT_DATA_STALE", "report": name, "data_ref": model_data_ref})
+        if not design_fresh:
+            issues.append({"code": "REPORT_DESIGN_STALE", "report": name, "design_ref": model_design_ref})
+        if not quality_valid:
+            issues.append({"code": "REPORT_DATA_QUALITY_UNVERIFIED", "report": name, "data_ref": model_data_ref})
+        if not model_converged:
+            issues.append({"code": "REPORT_MODEL_NOT_CONVERGED", "report": name, "model": event.get("input_ref")})
+    required_kinds = required or []
+    valid_kinds = {row["kind"] for row in records if row["exists"] and row["nonempty"] and row["fresh"] and row["integrity_ok"] and row["data_fresh"] and row["design_fresh"] and row["quality_valid"] and row["model_converged"]}
+    missing = [kind for kind in required_kinds if kind not in valid_kinds]
+    issues.extend({"code": "REQUIRED_REPORT_MISSING", "kind": kind} for kind in missing)
+    return {"valid": not issues, "reports": records, "required": required_kinds, "missing": missing, "issues": issues}
+
+
+@report_app.command("list")
+def report_list(ctx: typer.Context) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        inventory = report_inventory(store, required=required_report_kinds(store.state()))
+        finish("green report list", store.root, inventory, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green report list", None, exc, opts.human)
+
+
+@report_app.command("delete")
+def report_delete(ctx: typer.Context, name: str, force: bool = typer.Option(False, "--force")) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        require_force(force, "Deleting a report")
+        store = store_from_ctx(ctx)
+        previous = store.state().get("reports", {}).get(name)
+        if not previous:
+            raise NotFound("report", name)
+        event = store.append_event("green report delete", "artifact.deleted", {"kind": "report", "name": name, "previous": previous})
+        finish("green report delete", store.root, {"event": event, "deleted": name}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green report delete", None, exc, opts.human)
 
 
 @market_app.command("create")

@@ -43,7 +43,8 @@ def test_agent_envelope_and_canonical_next_loop(tmp_path):
     initial = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
     assert initial["schema_version"] == "1.0"
     assert initial["argv"]
-    assert initial["data"]["action"]["command"] == "green init --type generic-conjoint"
+    assert initial["data"]["action"]["argv"][-3:] == ["init", "--type", "generic-conjoint"]
+    assert initial["data"]["action"]["argv"][:2] == ["green", "--project-dir"]
     assert initial["next_steps"] == [initial["data"]["action"]]
 
     payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
@@ -77,7 +78,61 @@ def test_codegen_exposes_ep_handoff_contract(tmp_path):
     assert "survey" in json.loads(jobs_path.read_text())
 
     next_data = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
-    assert next_data["data"]["action"]["command"] == "green plan field --design main --job-name main"
+    assert next_data["data"]["action"]["argv"][-6:] == ["plan", "field", "--design", "main", "--job-name", "main"]
+
+
+def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path):
+    project = tmp_path / "study"
+
+    def next_action():
+        return payload(runner.invoke(app, ["--project-dir", str(project), "next"]))["data"]
+
+    def run_green_action(action):
+        argv = action["recommended"]["argv"]
+        assert argv[0] == "green"
+        return payload(runner.invoke(app, argv[1:]))
+
+    expected_phases = ["no-project", "definition-empty", "definition-incomplete", "agents-empty", "agents-populate", "design-ready", "fielding-ready"]
+    for phase in expected_phases:
+        action = next_action()
+        assert action["phase"] == phase
+        assert action["recommended"]["cwd"] == str(project.resolve())
+        run_green_action(action)
+
+    plan_action = next_action()
+    assert plan_action["phase"] == "awaiting-fielding"
+    plan = run_green_action(plan_action)
+    stages = {item["stage"]: item for item in plan["data"]["plan"]["commands"]}
+    assert stages["cost"]["argv"] == ["ep", "jobs", "cost", "green_jobs/main/jobs.json"]
+    assert stages["execute"]["requires_user_approval"] is True
+    assert stages["import"]["argv"][:3] == ["green", "--project-dir", str(project.resolve())]
+
+    build_action = next_action()["recommended"]
+    assert build_action["label"] == "Build EDSL job artifact"
+    built = subprocess.run(build_action["argv"], cwd=build_action["cwd"], text=True, capture_output=True, check=False)
+    assert built.returncode == 0, built.stderr + built.stdout
+
+    paid_action = next_action()["recommended"]
+    assert paid_action["argv"][:3] == ["ep", "run", "--jobs"]
+    assert paid_action["requires_user_approval"] is True
+    assert paid_action["may_spend_money"] is True
+
+    # Exercise the same generated adapter locally without paid model execution.
+    dry = subprocess.run(["python", "run_survey.py", "--dry-run"], cwd=project / "green_jobs" / "main", text=True, capture_output=True, check=False)
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    assert next_action()["recommended"]["label"] == "Import completed fielding results"
+    run_green_action(next_action())
+    assert next_action()["phase"] == "data-quality"
+    run_green_action(next_action())
+    assert next_action()["phase"] == "data-ready"
+    run_green_action(next_action())
+    assert next_action()["phase"] == "report-ready"
+    run_green_action(next_action())
+    run_green_action(next_action())
+    final = next_action()
+    assert final["phase"] == "verification-ready"
+    verified = runner.invoke(app, final["recommended"]["argv"][1:])
+    assert verified.exit_code == 0, verified.output
 
 
 def test_plan_progress_is_jsonl_on_stderr(tmp_path):
@@ -355,6 +410,96 @@ def test_data_quality_detects_choice_row_problems(tmp_path):
     assert any(warning["code"] == "MISSING_RESPONSE_TIME" for warning in quality["warnings"])
 
 
+def test_invalid_choice_data_blocks_next_and_estimators_without_explicit_policy(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP", "Lenovo"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "3", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "source", "--seed", "7", "--respondents", "2"]))
+    rows = read_table_payload(project / ".green" / "data" / "source" / "responses.parquet")["responses"]
+    for row in rows:
+        if row["respondent_id"] == "stub_0001" and row["task_id"] == 1:
+            row["choice"] = False
+    source = project / "invalid.json"
+    design_hash = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"]
+    source.write_text(json.dumps({"design_hash": design_hash, "responses": rows}) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "invalid.json", "--design", "main", "--name", "field"]))
+
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field"]))
+    assert quality["data"]["valid"] is False
+    issue = next(item for item in quality["data"]["blocking_issues"] if item["code"] == "TASK_CHOICE_COUNT_INVALID")
+    assert issue["observed"] == 0
+    assert quality["data"]["counts"]["tasks_invalid"] == 1
+
+    next_result = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
+    assert next_result["data"]["phase"] == "data-invalid"
+    assert next_result["data"]["blockers"]
+    assert "estimate" not in next_result["data"]["recommended"]["argv"]
+
+    refused = runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "blocked"])
+    assert refused.exit_code == 2
+    assert json.loads(refused.output)["errors"][0]["code"] == "VALIDATION_FAILED"
+    for estimator in ("hb", "latent-class"):
+        refused_other = runner.invoke(app, ["--project-dir", str(project), "estimate", estimator, "--data", "field", "--name", f"blocked_{estimator}"])
+        assert refused_other.exit_code == 2
+
+    fitted = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl", "--missing-choice-policy", "drop-task"]))
+    coverage = fitted["data"]["diagnostics"]["coverage"]
+    assert coverage["missing_choice_policy"] == "drop-task"
+    assert coverage["tasks_excluded"] == 1
+    assert coverage["quality_valid_before_fit"] is False
+
+
+def test_selected_none_is_valid_but_null_choice_is_not(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "option", "none", "--enable"]))
+    design = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "2", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    design_rows = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")["rows"]
+    responses = []
+    for row in design_rows:
+        responses.append({"respondent_id": "r1", "version": row["version"], "task_id": row["task_id"], "alternative_id": row["alternative_id"], "choice": bool(row.get("is_none"))})
+    source = project / "none.json"
+    source.write_text(json.dumps({"design_hash": design["data"]["design"]["artifact_hash"], "responses": responses}) + "\n", encoding="utf-8")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "none.json", "--design", "main", "--name", "none_run"]))
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "none_run"]))
+    assert quality["data"]["valid"] is True
+    assert quality["data"]["counts"]["tasks_complete"] == quality["data"]["counts"]["tasks_expected"]
+
+
+def test_report_inventory_verifies_integrity_freshness_and_required_kinds(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP", "Lenovo"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "3", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "field", "--seed", "9", "--respondents", "3"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "mnl_partworths", "--kind", "partworths", "--input", "mnl"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "mnl_importance", "--kind", "importance", "--input", "mnl"]))
+
+    listed = payload(runner.invoke(app, ["--project-dir", str(project), "report", "list"]))
+    assert {item["kind"] for item in listed["data"]["reports"]} == {"partworths", "importance"}
+    assert all(item["exists"] and item["nonempty"] and item["fresh"] and item["integrity_ok"] for item in listed["data"]["reports"])
+    verified = runner.invoke(app, ["--project-dir", str(project), "validate", "--require-report", "partworths", "--require-report", "importance"])
+    assert verified.exit_code == 0, verified.output
+
+    report_path = project / ".green" / "reports" / "mnl_importance" / "data.json"
+    report_path.write_text("{}\n", encoding="utf-8")
+    corrupted = payload(runner.invoke(app, ["--project-dir", str(project), "report", "list"]))
+    assert any(issue["code"] == "REPORT_HASH_MISMATCH" for issue in corrupted["data"]["issues"])
+    gate = runner.invoke(app, ["--project-dir", str(project), "validate", "--require-report", "importance"])
+    assert gate.exit_code == 2
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "report", "delete", "mnl_importance", "--force"]))
+    after_delete = payload(runner.invoke(app, ["--project-dir", str(project), "report", "list"]))
+    assert {item["name"] for item in after_delete["data"]["reports"]} == {"mnl_partworths"}
+
+
 def test_option_none_design_and_codegen(tmp_path):
     project = tmp_path / "study"
     payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
@@ -510,14 +655,19 @@ def test_constraints_are_reported_in_model_diagnostics(tmp_path):
     assert len(listed["data"]["constraints"]) == 1
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
 
+    design_rows = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")["rows"]
+    best_by_task = {}
+    for row in design_rows:
+        key = (row["version"], row["task_id"])
+        best_by_task[key] = max(best_by_task.get(key, row), row, key=lambda item: (item["price"], -item["alternative_id"]))
     responses = []
-    for row in read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")["rows"]:
+    for row in design_rows:
         responses.append({
             "respondent_id": "r1",
             "version": row["version"],
             "task_id": row["task_id"],
             "alternative_id": row["alternative_id"],
-            "choice": row["price"] == 2000.0,
+                "choice": row["alternative_id"] == best_by_task[(row["version"], row["task_id"])]["alternative_id"],
         })
     data_file = project / "responses.json"
     design_hash = payload(runner.invoke(app, ["--project-dir", str(project), "show", "main"]))["data"]["entity"]["matches"][0]["value"]["artifact_hash"]
@@ -698,7 +848,7 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
     assert plan["artifacts"]["plan"].endswith(".json")
 
     run_result = runner.invoke(app, ["--project-dir", str(project), "workflow", "phase"])
-    assert payload(run_result)["data"]["phase"] == "data-ready"
+    assert payload(run_result)["data"]["phase"] == "data-quality"
 
     imported = payload(
         runner.invoke(
