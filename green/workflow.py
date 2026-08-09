@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 import shlex
 
+from .identifiability import design_identifiability
+from .schemas import read_table_payload
 from .store import Store
 
 
@@ -20,6 +22,14 @@ def infer_phase(store: Store | None) -> str:
         if not any(item.get("agents") for item in state["agent_lists"].values()):
             return "agents-populate"
         return "design-ready"
+    relevant_design_name = next(reversed(state["designs"]))
+    if state["generated"]:
+        generated_item = state["generated"][next(reversed(state["generated"]))]
+        relevant_design_name = (generated_item.get("params") or {}).get("design") or relevant_design_name
+    relevant_design = state["designs"][relevant_design_name]
+    relevant_payload = read_table_payload(store.root / relevant_design["path"] / "design.parquet")
+    if not design_identifiability(relevant_payload, state.get("interactions", {}))["identifiable"]:
+        return "invalid-design"
     if not state["data"]:
         if not state["generated"] and not state["plans"]:
             return "fielding-ready"
@@ -101,7 +111,8 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         (name for name, item in dimensions.items() if item.get("type") == "categorical" and len(item.get("levels", [])) < 2),
         next(iter(dimensions), "attribute"),
     )
-    design_name = next(iter(designs), "main")
+    design_name = next(reversed(designs), "main") if designs else "main"
+    latest_design_name = design_name
     data_name = next(reversed(data), "field_run_1") if data else "field_run_1"
     model_name = next(reversed(models), "mnl_main") if models else "mnl_main"
     job_name = next(reversed(generated), design_name) if generated else design_name
@@ -149,6 +160,9 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         "fielding-ready": [
             _step("Generate EDSL job", f"green design codegen {design_name} --job-name {design_name} --agent-list {agent_list_name}", "Create an inspectable EDSL fielding job and handoff manifest.")
         ],
+        "invalid-design": [
+            _step("Regenerate identifiable design", f"green design generate --name {latest_design_name}_redesign --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 43", "Current choice sets are rank deficient or lack within-task variation; create a new deterministic grouping before fielding.")
+        ],
         "data-ready": [
             _step("Estimate MNL baseline", f"green estimate mnl --data {data_name} --name mnl_main", "Fit the local pooled baseline after the persisted quality gate passes.")
         ],
@@ -177,6 +191,7 @@ def checklist(phase: str) -> list[str]:
         "agents-populate": ["Add target respondent personas and traits to the existing list."],
         "design-ready": ["Generate a design.", "Inspect and validate the design.", "Generate fielding code."],
         "fielding-ready": ["Run `green design codegen`.", "Inspect generated files.", "Run `green plan field`."],
+        "invalid-design": ["Do not field or estimate this design.", "Regenerate choice sets and inspect identifiability diagnostics."],
         "awaiting-fielding": ["Get user approval for the plan.", "Run generated fielding command.", "Import results."],
         "data-quality": ["Run the canonical data-quality gate.", "Do not estimate until it passes."],
         "data-invalid": ["Estimation is blocked.", "Correct and re-import results or explicitly record a missing-choice policy."],

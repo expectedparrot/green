@@ -15,6 +15,7 @@ from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fi
 from .codegen.edsl import build_design_payload_for_codegen, generate_edsl_script
 from .docs import DOCS, load_doc, search_docs
 from .errors import AlreadyExists, GreenError, InvalidInput, NotFound, ValidationFailed
+from .identifiability import design_identifiability
 from .output import fail, finish
 from .quality import apply_missing_choice_policy, evaluate_choice_quality
 from .schemas import read_table_payload, write_table_payload
@@ -471,15 +472,27 @@ def validate(ctx: typer.Context, require_report: list[str] = typer.Option(None, 
         chain_issues = store.validate_event_chain()
         definition_issues = store.validate_generic_conjoint_definition()
         artifact_issues, artifact_warnings = validate_artifact_events(store)
+        design_identifiability_checks = {}
+        design_identifiability_issues = []
+        for design_name in store.state().get("designs", {}):
+            diagnostics = design_identifiability_for(store, design_name)
+            design_identifiability_checks[design_name] = diagnostics
+            design_identifiability_issues.extend({**issue, "design": design_name} for issue in diagnostics["blocking_issues"])
         report_check = report_inventory(store, required=require_report or []) if require_report else None
         report_issues = report_check["issues"] if report_check else []
-        issues = chain_issues + definition_issues + artifact_issues + report_issues
+        issues = chain_issues + definition_issues + artifact_issues + design_identifiability_issues + report_issues
         warnings = []
         for name, design in store.state()["designs"].items():
             meta_path = store.root / design["path"] / "meta.json"
             if not meta_path.exists():
                 warnings.append({"code": "MISSING_DESIGN_META", "message": f"Missing meta for design {name}."})
         warnings.extend(artifact_warnings)
+        if design_identifiability_issues:
+            raise ValidationFailed(
+                "One or more designs are not identifiable.",
+                {"designs": design_identifiability_checks, "blocking_issues": design_identifiability_issues},
+                "Regenerate choice sets before fielding or estimation.",
+            )
         if report_issues:
             raise ValidationFailed(
                 "Required report verification failed.",
@@ -496,6 +509,7 @@ def validate(ctx: typer.Context, require_report: list[str] = typer.Option(None, 
                     "event_chain": {"valid": not chain_issues, "issues": chain_issues},
                     "definition": {"valid": not definition_issues, "issues": definition_issues},
                     "artifacts": {"valid": not artifact_issues, "issues": artifact_issues},
+                    "design_identifiability": {"valid": not design_identifiability_issues, "issues": design_identifiability_issues, "designs": design_identifiability_checks},
                     "reports": report_check or {"valid": True, "issues": [], "required": []},
                 },
             },
@@ -1127,6 +1141,32 @@ def agent_remove(ctx: typer.Context, list_name: str, persona: str = typer.Option
         fail("green agent remove", None, exc, opts.human)
 
 
+def _partition_profiles(combos: list[dict], alternatives: int, seed: int) -> list[list[dict]]:
+    """Deterministically search for choice sets with broad within-task variation."""
+    if not combos:
+        return []
+    names = list(combos[0])
+    attempts = 256 if len(combos) <= 100 else 48
+    best_groups = None
+    best_score = None
+    for attempt in range(attempts):
+        shuffled = combos[:]
+        random.Random(seed + attempt * 104729).shuffle(shuffled)
+        groups = [shuffled[index : index + alternatives] for index in range(0, len(shuffled), alternatives)]
+        if groups and len(groups[-1]) < alternatives:
+            used = {tuple(sorted(item.items())) for item in groups[-1]}
+            fillers = [item for item in shuffled if tuple(sorted(item.items())) not in used]
+            groups[-1].extend(fillers[: alternatives - len(groups[-1])])
+        varying_counts = [sum(len({str(row.get(name)) for row in group}) > 1 for name in names) for group in groups]
+        distinct_contrasts = sum(sum(len({str(row.get(name)) for row in group}) - 1 for name in names) for group in groups)
+        duplicate_penalty = sum(len(group) - len({tuple(sorted(row.items())) for row in group}) for group in groups)
+        score = (min(varying_counts, default=0), sum(varying_counts), distinct_contrasts, -duplicate_penalty)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_groups = groups
+    return best_groups or []
+
+
 def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_respondent: int | None = None, seed: int | None = None) -> tuple[list[dict], dict]:
     dims = list(state["dimensions"].values())
     names = [dim["name"] for dim in dims]
@@ -1160,11 +1200,11 @@ def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_r
     task_count = max(1, (len(combos) + alternatives - 1) // alternatives)
     info["actual_tasks_per_respondent"] = task_count
     rows = []
-    profile_seq = 0
     for version in range(1, versions + 1):
-        for task_id in range(1, task_count + 1):
-            for alt in range(1, alternatives + 1):
-                combo = combos[profile_seq % len(combos)]
+        groups = _partition_profiles(combos, alternatives, (seed or 0) + version * 1009)
+        profile_seq = 0
+        for task_id, group in enumerate(groups, start=1):
+            for alt, combo in enumerate(group, start=1):
                 rows.append({
                     "design_id": "main",
                     "version": version,
@@ -1207,6 +1247,7 @@ def design_generate(
         store.ensure_definition_ready()
         state = store.state()
         rows, design_info = build_design_rows(state, alternatives, versions, tasks_per_respondent=tasks_per_respondent, seed=seed)
+        identifiability = design_identifiability({"rows": rows}, state.get("interactions", {}))
         warnings = []
         actual_tasks = design_info.get("actual_tasks_per_respondent", 0)
         full_factorial = design_info.get("full_factorial_tasks", 0)
@@ -1224,6 +1265,8 @@ def design_generate(
                 "full_factorial_tasks": full_factorial,
                 "actual_tasks_per_respondent": actual_tasks,
             })
+        if not identifiability["identifiable"]:
+            warnings.append({"code": "DESIGN_NOT_IDENTIFIABLE", "message": "Generated choice sets do not identify every requested effect; fielding and estimation will be blocked.", "blocking_issues": identifiability["blocking_issues"]})
         rel_dir = Path(".green") / "designs" / name
         abs_dir = store.root / rel_dir
         abs_dir.mkdir(parents=True, exist_ok=True)
@@ -1246,16 +1289,17 @@ def design_generate(
             },
             "seed": seed,
             "schema": "cbc-design-v1",
+            "identifiability": identifiability,
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             f"green design generate --name {name}",
             "design.generated",
-            {"name": name, "method": method, "params": meta["params"], "seed": seed, "input_hash": state["head_hash"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "method": method, "params": meta["params"], "seed": seed, "input_hash": state["head_hash"], "identifiable": identifiability["identifiable"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
-        finish("green design generate", store.root, {"design": meta, "n_rows": len(rows)}, artifacts={"design": str(design_path), "meta": str(abs_dir / "meta.json")}, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green design generate", store.root, {"design": meta, "n_rows": len(rows), "identifiability": identifiability}, artifacts={"design": str(design_path), "meta": str(abs_dir / "meta.json")}, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green design generate", None, exc, opts.human)
 
@@ -1268,7 +1312,8 @@ def design_inspect(ctx: typer.Context, name: str) -> None:
         design = store.require_design(name)
         meta = json.loads((store.root / design["path"] / "meta.json").read_text(encoding="utf-8"))
         payload = read_artifact_json(store, design["path"], "design.parquet")
-        finish("green design inspect", store.root, {"meta": meta, "preview": payload["rows"][:10], "n_rows": len(payload["rows"])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        diagnostics = design_identifiability(payload, store.state().get("interactions", {}))
+        finish("green design inspect", store.root, {"meta": meta, "preview": payload["rows"][:10], "n_rows": len(payload["rows"]), "identifiability": diagnostics}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green design inspect", None, exc, opts.human)
 
@@ -1280,11 +1325,31 @@ def design_validate(ctx: typer.Context, name: str) -> None:
         store = store_from_ctx(ctx)
         design = store.require_design(name)
         path = store.root / design["path"] / "design.parquet"
-        ok = path.exists() and file_hash(path) == design["artifact_hash"]
-        issues = [] if ok else [{"code": "HASH_MISMATCH", "message": "Design artifact hash does not match event payload."}]
-        finish("green design validate", store.root, {"valid": ok, "issues": issues}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        integrity_ok = path.exists() and file_hash(path) == design["artifact_hash"]
+        diagnostics = design_identifiability(read_artifact_json(store, design["path"], "design.parquet"), store.state().get("interactions", {})) if path.exists() else None
+        issues = [] if integrity_ok else [{"code": "HASH_MISMATCH", "message": "Design artifact hash does not match event payload."}]
+        if diagnostics:
+            issues.extend(diagnostics["blocking_issues"])
+        finish("green design validate", store.root, {"valid": integrity_ok and bool(diagnostics and diagnostics["identifiable"]), "issues": issues, "identifiability": diagnostics}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green design validate", None, exc, opts.human)
+
+
+def design_identifiability_for(store: Store, name: str, realized_task_keys: set[tuple[int, int]] | None = None) -> dict:
+    design = store.require_design(name)
+    payload = read_artifact_json(store, design["path"], "design.parquet")
+    return design_identifiability(payload, store.state().get("interactions", {}), realized_task_keys=realized_task_keys)
+
+
+def require_identifiable_design(store: Store, name: str, *, stage: str, realized_task_keys: set[tuple[int, int]] | None = None) -> dict:
+    diagnostics = design_identifiability_for(store, name, realized_task_keys)
+    if not diagnostics["identifiable"]:
+        raise ValidationFailed(
+            f"Design `{name}` is not identifiable for {stage}.",
+            {"design": name, "stage": stage, "identifiability": diagnostics},
+            "Regenerate choice sets so every requested term varies within tasks and the conditional design matrix is full rank.",
+        )
+    return diagnostics
 
 
 @design_app.command("delete")
@@ -1315,6 +1380,7 @@ def design_codegen(
     try:
         store = store_from_ctx(ctx)
         design = store.require_design(name)
+        require_identifiable_design(store, name, stage="fielding code generation")
         agents = None
         agent_list_hash = None
         if agent_list:
@@ -1464,6 +1530,7 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
     try:
         progress(opts, "green plan field", "start", "Preparing fielding plan.", design=design, job_name=job_name or design)
         store = store_from_ctx(ctx)
+        require_identifiable_design(store, design, stage="fielding planning")
         summary = design_task_summary(store, design)
         job = job_name or design
         name = f"field_{job}"
@@ -1887,13 +1954,15 @@ def estimate_mnl(
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
         responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
+        realized_task_keys = {(int(row["version"]), int(row["task_id"])) for row in responses_payload.get("responses", [])}
+        identifiability = require_identifiable_design(store, design_name, stage="MNL estimation", realized_task_keys=realized_task_keys)
         current_state = store.state()
         analysis = fit_mnl(design_payload, responses_payload, current_state.get("interactions", {})) if method == "mle" else estimate_choice_counts(design_payload, responses_payload, current_state.get("interactions", {}))
         if dry_run:
             finish(
                 "green estimate mnl",
                 store.root,
-                {"dry_run": True, "method": analysis["method"], "would_create": name, "summary": {**{k: analysis[k] for k in ["n_response_rows", "dimensions"]}, "coverage": coverage}},
+                {"dry_run": True, "method": analysis["method"], "would_create": name, "summary": {**{k: analysis[k] for k in ["n_response_rows", "dimensions"]}, "coverage": coverage, "identifiability": identifiability}},
                 next_steps=phase_state(store)["recommended_next_steps"],
                 human=opts.human,
             )
@@ -1917,6 +1986,7 @@ def estimate_mnl(
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
             "reference_levels": current_state.get("reference_levels", {}),
             "coverage": coverage,
+            "identifiability": identifiability,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -1973,6 +2043,8 @@ def estimate_hb(
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
         responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
+        realized_task_keys = {(int(row["version"]), int(row["task_id"])) for row in responses_payload.get("responses", [])}
+        identifiability = require_identifiable_design(store, design_name, stage="HB estimation", realized_task_keys=realized_task_keys)
         respondents = respondent_ids_from_responses(responses_payload.get("responses", []))
         checkpoint_path = store.root / ".green" / "models" / name / "checkpoint.json"
         if dry_run:
@@ -1990,6 +2062,7 @@ def estimate_hb(
                         "seed": seed,
                         "checkpoint_path": str(Path(".green") / "models" / name / "checkpoint.json"),
                         "coverage": coverage,
+                        "identifiability": identifiability,
                     },
                 },
                 next_steps=phase_state(store)["recommended_next_steps"],
@@ -2042,6 +2115,7 @@ def estimate_hb(
             "reference_levels": current_state.get("reference_levels", {}),
             "resumed": bool(resume),
             "coverage": coverage,
+            "identifiability": identifiability,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -2122,6 +2196,8 @@ def estimate_latent_class(
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
         responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
+        realized_task_keys = {(int(row["version"]), int(row["task_id"])) for row in responses_payload.get("responses", [])}
+        identifiability = require_identifiable_design(store, design_name, stage="latent-class estimation", realized_task_keys=realized_task_keys)
         respondents = respondent_ids_from_responses(responses_payload.get("responses", []))
         covariate_names = [item.strip() for item in (covariates or "").split(",") if item.strip()]
         traits_payload = {}
@@ -2149,6 +2225,7 @@ def estimate_latent_class(
                         "seed": seed,
                         "covariates": covariate_summary,
                         "coverage": coverage,
+                        "identifiability": identifiability,
                     },
                 },
                 next_steps=phase_state(store)["recommended_next_steps"],
@@ -2184,6 +2261,7 @@ def estimate_latent_class(
             "reference_levels": current_state.get("reference_levels", {}),
             "covariates": covariate_summary,
             "coverage": coverage,
+            "identifiability": identifiability,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
@@ -2248,7 +2326,7 @@ def report_partworths(ctx: typer.Context, model: str, attribute: str | None = ty
         if attribute:
             coeffs = [row for row in coeffs if row["dimension"] == attribute]
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
-        finish("green report partworths", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "partworths": coeffs}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report partworths", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "identifiability": diagnostics.get("identifiability"), "terms_omitted": [], "partworths": coeffs}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report partworths", None, exc, opts.human)
 
@@ -2260,7 +2338,7 @@ def report_importance(ctx: typer.Context, model: str) -> None:
         store = store_from_ctx(ctx)
         model_event = require_model_event(store, model)
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
-        finish("green report importance", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "importance": diagnostics.get("importance", [])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report importance", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "identifiability": diagnostics.get("identifiability"), "terms_omitted": [], "importance": diagnostics.get("importance", [])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report importance", None, exc, opts.human)
 
@@ -2423,7 +2501,7 @@ def report_wtp(
         coefficients = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         payload = calculate_wtp(coefficients, dimensions, resolved_price_dimension, attribute)
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
-        finish("green report wtp", store.root, {"model": model, "coverage": diagnostics.get("coverage"), **payload}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report wtp", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "identifiability": diagnostics.get("identifiability"), "terms_omitted": [], **payload}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report wtp", None, exc, opts.human)
 
@@ -2436,6 +2514,8 @@ def report_payload(store: Store, kind: str, input_name: str, attribute: str | No
         "data_ref": model_event.get("data_ref"),
         "design_ref": model_event.get("design_ref"),
         "coverage": diagnostics.get("coverage") or model_event.get("coverage"),
+        "identifiability": diagnostics.get("identifiability"),
+        "terms_omitted": [],
     }
     if kind == "importance":
         return {"kind": kind, "input": input_name, "provenance": provenance, "importance": diagnostics.get("importance", [])}

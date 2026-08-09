@@ -14,6 +14,11 @@ part-worths, willingness-to-pay, market-share simulations, and
 sensitivity / grid optimization. Project state lives under `.green/`
 as an event log; CLI output is JSON envelopes by default.
 
+Every generated design is checked for within-task attribute variation and
+conditional design-matrix rank. Green blocks fielding and estimation when
+requested effects are unidentified, so an aliased coefficient cannot silently
+surface as apparent zero preference.
+
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
 
 The agent's role is to act as the analyst working the conjoint problem

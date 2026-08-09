@@ -9,6 +9,19 @@ green errors include machine-readable codes and recovery hints.
 - `HASH_MISMATCH`: regenerate or restore the artifact.
 - `TASK_CHOICE_COUNT_INVALID`: a task has zero or multiple choices. Missing is not the none option.
 - `REPORT_HASH_MISMATCH`: a saved report changed after Green recorded it.
+- `NO_WITHIN_TASK_VARIATION`: a requested term is constant across the real alternatives in every task.
+- `DESIGN_MATRIX_RANK_DEFICIENT`: planned contrasts are aliased or collinear in the conditional choice matrix.
+
+## Design Identifiability
+
+`green design generate`, `green design inspect`, `green design validate`, and
+`green validate` expose per-term task variation, distinct contrasts, matrix
+columns/rank, aliased terms, and whether none-option encoding changes rank.
+
+If a design is blocked, increase within-task mixing, alternatives, tasks, or
+versions; relax prohibitions; or remove an interaction that the available
+profile space cannot identify. Never interpret an unidentified coefficient as
+measured zero preference.
 
 ## Analytic Gates
 

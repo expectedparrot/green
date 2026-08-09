@@ -81,6 +81,75 @@ def test_codegen_exposes_ep_handoff_contract(tmp_path):
     assert next_data["data"]["action"]["argv"][-6:] == ["plan", "field", "--design", "main", "--job-name", "main"]
 
 
+def test_exact_2x2x3_design_is_identifiable_with_none_and_seed_42(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "interview_style", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "interview_style", "structured_follow_up", "adaptive_probing"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "analysis_output", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "analysis_output", "summary_only", "full_transcript_plus_themes"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "monthly_price", "--type", "continuous", "--range", "10:50", "--grid-count", "3", "--role", "price"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "option", "none", "--enable"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "6", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
+    diagnostics = generated["data"]["identifiability"]
+    assert generated["data"]["design"]["params"]["actual_tasks_per_respondent"] == 4
+    assert diagnostics["identifiable"] is True
+    assert diagnostics["design_matrix"]["full_rank"] is True
+    assert diagnostics["design_matrix"]["rank"] == diagnostics["design_matrix"]["columns"] == 4
+    assert all(item["tasks_with_variation"] > 0 for item in diagnostics["terms"])
+    assert diagnostics["none_option_comparison"]["with_none"]["rank"] >= diagnostics["design_matrix"]["rank"]
+    validated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "validate", "main"]))
+    assert validated["data"]["valid"] is True
+
+
+def test_rank_deficient_interaction_design_blocks_validate_fielding_next_and_estimation(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "A", "B"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "tier", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "tier", "basic", "pro"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "add", "brand", "tier"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "2", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    assert generated["data"]["identifiability"]["identifiable"] is False
+    assert any(issue["code"] == "DESIGN_MATRIX_RANK_DEFICIENT" for issue in generated["data"]["identifiability"]["blocking_issues"])
+
+    validation = runner.invoke(app, ["--project-dir", str(project), "validate"])
+    assert validation.exit_code == 2
+    validation_error = json.loads(validation.output)["errors"][0]
+    assert validation_error["code"] == "VALIDATION_FAILED"
+    assert validation_error["context"]["blocking_issues"]
+
+    next_data = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
+    assert next_data["data"]["phase"] == "invalid-design"
+    assert next_data["data"]["recommended"]["label"] == "Regenerate identifiable design"
+
+    codegen = runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"])
+    assert codegen.exit_code == 2
+    plan = runner.invoke(app, ["--project-dir", str(project), "plan", "field", "--design", "main", "--job-name", "main"])
+    assert plan.exit_code == 2
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "field", "--seed", "7", "--respondents", "2"]))
+    refused = runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field", "--name", "mnl"])
+    assert refused.exit_code == 2
+    assert "identifiability" in json.loads(refused.output)["errors"][0]["context"]
+
+
+def test_prohibited_and_small_profile_designs_expose_identifiability_truth(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "A", "B"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "tier", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "tier", "basic", "pro"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "prohibit", "add", "--when", "brand=A", "--when", "tier=pro"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "small", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "11"]))
+    diagnostics = generated["data"]["identifiability"]
+    assert {item["term"] for item in diagnostics["terms"]} == {"brand", "tier"}
+    assert diagnostics["design_matrix"]["columns"] == 2
+    assert isinstance(diagnostics["blocking_issues"], list)
+
+
 def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path):
     project = tmp_path / "study"
 
@@ -696,7 +765,7 @@ def test_interactions_and_reference_levels_flow_into_model(tmp_path):
     assert refs["data"]["values"] == ["Dell"]
     interactions = payload(runner.invoke(app, ["--project-dir", str(project), "interaction", "list"]))
     assert interactions["data"]["interactions"] == [{"dimensions": ["brand", "ram"]}]
-    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "simulate", "stub", "--design", "main", "--name", "stub", "--seed", "9", "--respondents", "2"]))
     model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "stub", "--name", "mnl"]))
     assert model["data"]["diagnostics"]["interactions"] == [{"dimensions": ["brand", "ram"]}]

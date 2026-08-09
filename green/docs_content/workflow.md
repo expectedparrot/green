@@ -7,6 +7,7 @@ green infers workflow phase from files and events rather than stored phase metad
 - `definition-incomplete`: add missing levels or fix validation issues.
 - `agents-empty` / `agents-populate`: create and populate the respondent list.
 - `design-ready`: run `green design generate`.
+- `invalid-design`: regenerate because requested effects are not estimable.
 - `fielding-ready`: run `green design codegen`.
 - `awaiting-fielding`: run `green plan field`, get approval, run generated code, import results.
 - `data-quality`: persist the blocking quality check.
@@ -33,6 +34,11 @@ Every recommended action contains a copy/paste-safe command, exact `argv`, an
 absolute `cwd`, blockers, the expected state transition, and explicit
 `may_spend_money` and `requires_user_approval` flags. Green commands always
 carry the absolute `--project-dir`.
+
+Before Green calls a design fielding-ready, it verifies per-term within-task
+variation and the rank of a reference-coded conditional design matrix. A
+rank-deficient design routes `green next` to regeneration and blocks validation,
+code generation, fielding planning, and estimation.
 
 ## Next Steps
 
