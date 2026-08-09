@@ -26,6 +26,60 @@ def test_docs_list_is_json():
     assert {"overview", "workflow", "codegen", "troubleshooting"}.issubset(topics)
 
 
+def test_agent_bootstrap_documents_install_and_control_loop():
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    tutorial = (root / "docs" / "index.html").read_text(encoding="utf-8")
+    for text in (readme, tutorial):
+        assert "uv tool install --upgrade --force" in text
+        assert "expectedparrot/green.git@main" in text
+        assert "green guide" in text
+        assert "green next" in text
+        assert "Do not run" in text
+
+
+def test_agent_envelope_and_canonical_next_loop(tmp_path):
+    project = tmp_path / "study"
+    initial = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
+    assert initial["schema_version"] == "1.0"
+    assert initial["argv"]
+    assert initial["data"]["action"]["command"] == "green init --type generic-conjoint"
+    assert initial["next_steps"] == [initial["data"]["action"]]
+
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    guide_data = payload(runner.invoke(app, ["--project-dir", str(project), "guide"]))
+    assert guide_data["data"]["authority"].startswith("Run `green next`")
+    assert guide_data["data"]["documentation"]["tutorial"] == "docs/index.html"
+
+
+def test_codegen_exposes_ep_handoff_contract(tmp_path):
+    project = tmp_path / "study"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
+    handoff = generated["data"]["manifest"]["handoff"]
+    assert handoff["protocol"] == "green-edsl-handoff-v1"
+    assert handoff["build"]["argv"][-2:] == ["--build-job", "green_jobs/main/jobs.json"]
+    assert handoff["execute"]["argv"][:3] == ["ep", "run", "--jobs"]
+    assert handoff["execute"]["requires_user_approval"] is True
+
+    jobs_path = project / "green_jobs" / "main" / "jobs.json"
+    built = subprocess.run(
+        ["python", str(project / "green_jobs" / "main" / "run_survey.py"), "--build-job", str(jobs_path)],
+        cwd=project,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert built.returncode == 0, built.stderr + built.stdout
+    assert "survey" in json.loads(jobs_path.read_text())
+
+    next_data = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
+    assert next_data["data"]["action"]["command"] == "green plan field --design main --job-name main"
+
+
 def test_plan_progress_is_jsonl_on_stderr(tmp_path):
     project = tmp_path / "study"
     payload(runner.invoke(app, ["--project-dir", str(project), "init"]))

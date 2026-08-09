@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Green — an agent-first conjoint study</title>
+  <style>
+    :root{--ink:#17352b;--muted:#60746c;--paper:#f7f4eb;--card:#fffdf7;--green:#167c5a;--lime:#c9ef91;--line:#d9dfd7;--code:#10241e}
+    *{box-sizing:border-box} body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.65 ui-sans-serif,system-ui,-apple-system,sans-serif}
+    main{max-width:980px;margin:auto;padding:64px 28px 96px} h1{font:700 clamp(3rem,9vw,6.8rem)/.9 Georgia,serif;letter-spacing:-.06em;margin:.2em 0}
+    h2{font:700 2rem/1.15 Georgia,serif;margin:2.4em 0 .6em} h3{margin:0 0 .35em}.eyebrow{color:var(--green);font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+    .lede{font:1.35rem/1.5 Georgia,serif;max-width:760px}.loop{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:38px 0}
+    .step,.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 5px 20px #17352b0a}.step b{display:block;color:var(--green);font-size:.78rem;text-transform:uppercase}
+    pre{overflow:auto;background:var(--code);color:#ddf8e9;border-radius:14px;padding:22px;font-size:.88rem;line-height:1.6}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+    .result{border-left:5px solid var(--green)} .pill{display:inline-block;background:var(--lime);border-radius:999px;padding:4px 12px;font-weight:700;font-size:.82rem}
+    table{width:100%;border-collapse:collapse;background:var(--card)}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--line)}th{color:var(--green)}
+    footer{margin-top:72px;padding-top:24px;border-top:1px solid var(--line);color:var(--muted)} @media(max-width:720px){.loop,.grid{grid-template-columns:1fr}main{padding-top:36px}}
+  </style>
+</head>
+<body><main>
+  <div class="eyebrow">Worked tutorial · laptop conjoint</div>
+  <h1>Ask what people<br>will trade off.</h1>
+  <p class="lede">Green is an agent-first workflow for turning a fuzzy product question into an auditable choice experiment, an inspectable EDSL job, and decision-ready preference evidence.</p>
+  <div class="loop">
+    <div class="step"><b>1 · Ask</b>Run <code>green next</code>.</div>
+    <div class="step"><b>2 · Build</b>Inspect the study and EDSL job.</div>
+    <div class="step"><b>3 · Run</b>Approve and hand it to <code>ep</code>.</div>
+    <div class="step"><b>4 · Learn</b>Import, estimate, report, repeat.</div>
+  </div>
+
+  <h2>Give this to your coding agent</h2>
+  <p>Copy the complete block below into Codex or Claude Code from the repository where you want to run the study.</p>
+  <pre><code>Set up Green and help me run an auditable conjoint study in this repository.
+
+Install the current Green and EDSL main branches as a managed uv tool. If uv
+is not installed, first run `python -m pip install --upgrade uv`:
+
+uv tool install --upgrade --force \
+  --with-executables-from "edsl @ git+https://github.com/expectedparrot/edsl.git@main" \
+  "green[fielding] @ git+https://github.com/expectedparrot/green.git@main"
+
+Verify the installation with `uv tool dir --bin`, `command -v green`,
+`command -v ep`, `green version`, and `ep --help`. Both commands must resolve
+inside uv's tool bin directory; fix the shell path or use their absolute paths
+if an older installation wins.
+
+Run `ep auth status`. If needed, use `ep auth login`; never display or commit
+API keys. Run `ep profiles current` and `ep check` before paid execution.
+
+Then run `green guide` and `green next`. Treat them as the source of truth and
+run `green next` after every completed stage. Help me elicit realistic
+attributes and levels, preserve `.green/` provenance, and inspect generated
+files under `green_jobs/`.
+
+Before fielding, show me the model, respondent and prediction counts, outputs,
+runtime range, and cost risk. Do not run approval-gated `ep run` until I approve
+it. Afterward, normalize and import the results using the exact returned
+commands, continue through quality checks and estimation, and save the final
+reports. Never use `--force` without my explicit approval.</code></pre>
+
+  <h2>Start with the decision</h2>
+  <div class="grid">
+    <div class="card"><h3>The fuzzy ask</h3><p>“Which laptop configuration should we launch, and how much can we charge for additional memory?”</p></div>
+    <div class="card result"><h3>The measurable question</h3><p>How do target buyers trade off brand, price, RAM, screen size, and weight—and what is their implied willingness to pay?</p></div>
+  </div>
+
+  <h2>Let Green steer</h2>
+  <pre><code>$ green guide
+{"schema_version":"1.0","status":"ok",...,"next_steps":[...]}
+
+$ green next
+{"data":{"phase":"definition-empty","action":{
+  "command":"green dimension add brand --type categorical"
+}}}</code></pre>
+  <p>The JSON envelope is the interface: one value on stdout, stable fields, structured warnings and errors, and an executable next action. Use <code>--human</code> only for display.</p>
+
+  <h2>Define a realistic trade space</h2>
+  <table><thead><tr><th>Attribute</th><th>Levels</th><th>Why it matters</th></tr></thead><tbody>
+    <tr><td>Brand</td><td>Dell · HP · Lenovo</td><td>Captures brand preference</td></tr>
+    <tr><td>Price</td><td>$799–$1,399</td><td>Enables willingness-to-pay</td></tr>
+    <tr><td>RAM</td><td>8 · 16 · 32 GB</td><td>Core performance tradeoff</td></tr>
+    <tr><td>Screen</td><td>13 · 15 · 17 inch</td><td>Workspace versus portability</td></tr>
+  </tbody></table>
+  <pre><code>green validate
+green design generate --name main --method full-factorial \
+  --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
+green design codegen main --job-name main --agent-list panel</code></pre>
+
+  <h2>The EDSL handoff is explicit</h2>
+  <p><span class="pill">No hidden model calls</span></p>
+  <pre><code># Build an inspectable Jobs artifact locally
+python green_jobs/main/run_survey.py \
+  --build-job green_jobs/main/jobs.json
+
+# After the user approves model, prediction count, time, and cost risk
+ep run --jobs green_jobs/main/jobs.json \
+  --output green_jobs/main/results/edsl_results.json
+
+# Normalize and bring the evidence home
+python green_jobs/main/run_survey.py \
+  --normalize-results green_jobs/main/results/edsl_results.json \
+  --output green_jobs/main/results/results.json
+green data import-edsl green_jobs/main/results/results.json \
+  --design main --name field_run_1</code></pre>
+
+  <h2>Turn choices into a decision</h2>
+  <div class="grid">
+    <div class="card"><h3>Estimate</h3><p>Start with pooled MNL. Add hierarchical Bayes for respondent-level utilities or latent classes when segmentation matters.</p></div>
+    <div class="card"><h3>Deliver</h3><p>Report part-worths, importance, willingness-to-pay, market shares, sensitivity, and the provenance behind every result.</p></div>
+  </div>
+  <pre><code>green estimate mnl --data field_run_1 --name mnl_main --dry-run
+green estimate mnl --data field_run_1 --name mnl_main
+green report importance mnl_main
+green report wtp mnl_main --price-dimension price --attribute ram
+green next</code></pre>
+
+  <footer>Green keeps durable state under <code>.green/</code>. Generated working files live under <code>green_jobs/</code>. Run <code>green guide</code> for the authoritative contract and <code>green next</code> after every stage.</footer>
+</main></body></html>

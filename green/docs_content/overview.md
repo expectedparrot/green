@@ -17,6 +17,12 @@ The first implementation milestone supports the generic choice-based conjoint wo
 
 All commands return JSON by default. Use `--human` only for display. On failure, parse `errors[0].hint` for the recovery action.
 
+## Agent Control Loop
+
+`green guide` is the authoritative operating contract. Run `green next` after
+every completed stage and execute its single state-aware action. The action is
+fully resolved whenever Green already knows the relevant artifact names.
+
 ## Next Steps
 
-Run `green status`, then follow `next_steps`.
+Run `green guide`, then `green next`.

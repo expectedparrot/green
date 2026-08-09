@@ -18,6 +18,57 @@ to be walked through what a conjoint study actually requires. Sections
 [Walking a user from a fuzzy ask to a fitted model](#green/example-walkthrough)
 show how.
 
+## Copy and paste into Codex or Claude Code
+<!-- id: green/agent-bootstrap -->
+
+```text
+Set up Green and help me run an auditable conjoint study in this repository.
+
+Install the current Green and EDSL main branches as a managed uv tool. If uv
+is not installed, first run `python -m pip install --upgrade uv`:
+
+uv tool install --upgrade --force \
+  --with-executables-from "edsl @ git+https://github.com/expectedparrot/edsl.git@main" \
+  "green[fielding] @ git+https://github.com/expectedparrot/green.git@main"
+
+Verify that both command-line tools resolve from uv's managed tool directory:
+
+uv tool dir --bin
+command -v green
+command -v ep
+green version
+ep --help
+
+If either command resolves outside the directory printed by `uv tool dir
+--bin`, do not use that older installation. Run `uv tool update-shell`, verify
+again, or invoke the commands by their absolute paths in the uv tool bin
+directory.
+
+Let EDSL manage repository-local authentication. Run `ep auth status`. If
+authentication is missing, run `ep auth login` and follow its login flow. Do
+not log in again when an existing EDSL profile is already configured. Never
+display, copy, or commit API keys. Run `ep profiles current` to inspect the
+redacted configuration and `ep check` before any paid model execution.
+
+Then run:
+
+green guide
+green next
+
+Treat `green guide` and every action returned by `green next` as the source of
+truth. Run `green next` after every completed stage. Help me turn my research
+question into attributes and realistic levels instead of requiring a complete
+specification up front. Preserve Green's `.green/` provenance and inspect all
+generated files under `green_jobs/`.
+
+Before external fielding, show me the plan, selected model, respondent and
+prediction counts, expected outputs, runtime range, and cost risk. Do not run
+the approval-gated `ep run` command until I approve it. After execution,
+normalize and import the returned results using the exact commands from
+`green next`, continue through quality checks and estimation, and finish with
+saved decision-ready reports. Never use `--force` without my explicit approval.
+```
+
 ## When to use this
 <!-- id: green/when-to-use -->
 
@@ -436,8 +487,8 @@ For full options, run `green <subcommand> --help`.
 
 | Group | Commands |
 |---|---|
-| **Project** | `init`, `status`, `validate`, `version`, `show`, `log`, `describe`, `diff` |
-| **Workflow** | `workflow phase`, `workflow checklist` |
+| **Project** | `init`, `guide`, `next`, `status`, `validate`, `version`, `show`, `log`, `describe`, `diff` |
+| **Workflow** | `guide`, `next` (canonical); `workflow phase`, `workflow checklist` (inspection) |
 | **Definition** | `dimension add/list/remove`, `level add/list/rename/remove`, `option none --enable/--disable`, `prohibit add/list/remove`, `constraint add/list/remove`, `interaction add/list/remove`, `reference-levels set` |
 | **Agents** | `agent-list create/list/show/clone/delete`, `agent add/remove` |
 | **Design + fielding** | `design generate/inspect/validate/codegen/delete`, `plan field`, `simulate stub` |

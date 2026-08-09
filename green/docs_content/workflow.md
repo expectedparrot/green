@@ -16,6 +16,16 @@ green infers workflow phase from files and events rather than stored phase metad
 
 Never use `--force` without user approval. Do not run fielding or expensive estimation commands until the user has reviewed the plan.
 
+## Canonical Agent Loop
+
+Run `green next` after every stage. During fielding it advances through four
+explicit boundaries:
+
+1. Build inspectable `jobs.json` locally.
+2. Ask the user to approve the fielding plan.
+3. Hand the job to `ep run` for EDSL execution.
+4. Normalize and import the returned Results artifact.
+
 ## Next Steps
 
-Run `green workflow phase` for the current phase and `green workflow checklist` for a concise task list.
+Run `green next`. `workflow phase` and `workflow checklist` remain available for compatibility and deeper inspection.

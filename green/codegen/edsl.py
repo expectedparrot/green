@@ -125,6 +125,8 @@ DESIGN_HASH = {_py(design_hash)}
 DESIGN_PAYLOAD_HASH = {_py(design_payload_hash)}
 MODEL_NAME = {_py(model_name)}
 DEFAULT_OUTPUT_PATH = Path({_py(str(output_path))})
+DEFAULT_JOB_PATH = Path("jobs.json")
+DEFAULT_EDSL_RESULTS_PATH = Path("results") / "edsl_results.json"
 DEFAULT_HUMANIZE_OUTPUT_PATH = Path("results") / "human_survey.json"
 DESIGN_PAYLOAD = {_py(payload)}
 
@@ -331,6 +333,36 @@ def write_results(output_path: Path, rows: list[dict], *, dry_run: bool, model_n
     print(f"Next: green data import-edsl {{output_path}} --design {{DESIGN_NAME}} --name field_run_1")
 
 
+def selected_result_rows(results) -> list[dict]:
+    select_cols = ["agent.agent_name"] + [
+        f"answer.choice_v{{task['version']}}_t{{task['task_id']}}"
+        for task in DESIGN_PAYLOAD["tasks"]
+    ]
+    return results.select(*select_cols).to_dicts(remove_prefix=True)
+
+
+def build_job(path: Path, model_name: str) -> None:
+    try:
+        from edsl import Model
+    except ImportError as exc:
+        raise SystemExit("EDSL is not installed; install it before building the job artifact.") from exc
+    jobs = build_survey().by(build_agents()).by(Model(model_name))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(jobs.to_dict(), indent=2) + "\\n", encoding="utf-8")
+    print(f"Wrote inspectable EDSL Jobs JSON to {{path}}")
+    print(f"Next: ep run --jobs {{path}} --output {{DEFAULT_EDSL_RESULTS_PATH}}")
+
+
+def normalize_results(path: Path, output_path: Path, model_name: str) -> None:
+    try:
+        from edsl import Results
+    except ImportError as exc:
+        raise SystemExit("EDSL is not installed; install it before normalizing Results.") from exc
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    results = Results.from_dict(parsed)
+    write_results(output_path, rows_from_raw(selected_result_rows(results)), dry_run=False, model_name=model_name)
+
+
 def humanize_details_to_dict(details) -> dict:
     if isinstance(details, dict):
         return details
@@ -402,6 +434,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run a generated green EDSL conjoint survey.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--model", default=MODEL_NAME)
+    parser.add_argument("--build-job", type=Path, nargs="?", const=DEFAULT_JOB_PATH, help="Build inspectable EDSL Jobs JSON without running it.")
+    parser.add_argument("--normalize-results", type=Path, help="Normalize a native EDSL Results JSON file for green import.")
     parser.add_argument("--dry-run", action="store_true", help="Write deterministic local responses without importing EDSL.")
     parser.add_argument("--humanize", action="store_true", help="Create a Coop human survey URL instead of running model agents.")
     parser.add_argument("--humanize-dry-run", action="store_true", help="Write deterministic human survey metadata without contacting Coop.")
@@ -415,6 +449,14 @@ def main() -> None:
     parser.add_argument("--human-scenario-alias", default=None)
     parser.add_argument("--human-scenario-visibility", default="private", choices=["private", "public", "unlisted"])
     args = parser.parse_args()
+
+    if args.build_job:
+        build_job(args.build_job, args.model)
+        return
+
+    if args.normalize_results:
+        normalize_results(args.normalize_results, args.output, args.model)
+        return
 
     if args.humanize or args.humanize_dry_run:
         humanize_survey(args)
@@ -431,12 +473,8 @@ def main() -> None:
 
     survey = build_survey()
     agents = build_agents()
-    select_cols = ["agent.agent_name"] + [
-        f"answer.choice_v{{task['version']}}_t{{task['task_id']}}"
-        for task in DESIGN_PAYLOAD["tasks"]
-    ]
     results = survey.by(agents).by(Model(args.model)).run()
-    raw = results.select(*select_cols).to_dicts(remove_prefix=True)
+    raw = selected_result_rows(results)
     write_results(args.output, rows_from_raw(raw), dry_run=False, model_name=args.model)
 
 

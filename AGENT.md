@@ -1,4 +1,16 @@
-# green agent instructions
+# Green agent instructions
+
+The canonical bootstrap file is `AGENTS.md`. The executable, state-aware guide
+is authoritative:
+
+```bash
+green guide
+green next
+```
+
+Run `green next` after every completed stage. The longer workflow below is
+methodological context, not a substitute for the current action returned by the
+CLI.
 
 Use `green` as the working surface for conjoint and preference studies. Treat the CLI as the system of record for project state, generated artifacts, and analysis outputs.
 

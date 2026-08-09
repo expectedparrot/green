@@ -43,34 +43,74 @@ def counts(store: Store | None) -> dict:
     }
 
 
-def next_steps(phase: str) -> list[dict]:
+def _step(label: str, command: str, reason: str, *, kind: str = "command", requires_user_approval: bool = False) -> dict:
+    return {
+        "label": label,
+        "command": command,
+        "reason": reason,
+        "kind": kind,
+        "requires_user_approval": requires_user_approval,
+    }
+
+
+def next_steps(phase: str, store: Store | None = None) -> list[dict]:
+    state = store.state() if store and store.exists() else {}
+    dimensions = state.get("dimensions", {})
+    designs = state.get("designs", {})
+    generated = state.get("generated", {})
+    plans = state.get("plans", {})
+    data = state.get("data", {})
+    models = state.get("models", {})
+
+    incomplete_dimension = next(
+        (name for name, item in dimensions.items() if item.get("type") == "categorical" and len(item.get("levels", [])) < 2),
+        next(iter(dimensions), "attribute"),
+    )
+    design_name = next(iter(designs), "main")
+    data_name = next(reversed(data), "field_run_1") if data else "field_run_1"
+    model_name = next(reversed(models), "mnl_main") if models else "mnl_main"
+    job_name = next(reversed(generated), design_name) if generated else design_name
+
+    if phase == "awaiting-fielding" and generated:
+        generated_item = generated[job_name]
+        work_dir = generated_item.get("copied_to") or f"green_jobs/{job_name}"
+        results_path = Path(work_dir) / "results" / "results.json"
+        raw_results_path = Path(work_dir) / "results" / "edsl_results.json"
+        jobs_path = Path(work_dir) / "jobs.json"
+        if store and (store.root / results_path).exists():
+            return [_step("Import completed fielding results", f"green data import-edsl {results_path} --design {design_name} --name field_run_1", "Bring the completed EDSL run back into Green.")]
+        if store and (store.root / raw_results_path).exists():
+            return [_step("Normalize EDSL results", f"python {work_dir}/run_survey.py --normalize-results {raw_results_path} --output {results_path}", "Convert the native EDSL Results artifact into Green's design-bound response contract.")]
+        if plans:
+            if store and not (store.root / jobs_path).exists():
+                return [_step("Build EDSL job artifact", f"python {work_dir}/run_survey.py --build-job {jobs_path}", "Materialize the inspectable EDSL Jobs JSON without making model calls.")]
+            return [_step("Run approved EDSL fielding job", f"ep run --jobs {jobs_path} --output {raw_results_path}", "Execute the inspected EDSL job described by the approved fielding plan.", kind="external_run", requires_user_approval=True)]
+        return [_step("Review fielding plan", f"green plan field --design {design_name} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command.")]
+
     steps = {
         "no-project": [
-            {"label": "Initialize project", "command": "green init", "reason": "Create .green project state."}
+            _step("Initialize project", "green init --type generic-conjoint", "Create .green project state.")
         ],
         "definition-empty": [
-            {"label": "Add dimension", "command": "green dimension add brand --type categorical", "reason": "Define the study attributes."}
+            _step("Add dimension", "green dimension add brand --type categorical", "Define the study attributes.")
         ],
         "definition-incomplete": [
-            {"label": "Add levels", "command": "green level add <dimension> <level1> <level2>", "reason": "Categorical dimensions need at least two levels."}
+            _step("Add levels", f"green level add {incomplete_dimension} level_a level_b", "Categorical dimensions need at least two levels; replace the suggested labels with real values.", kind="user_input")
         ],
         "design-ready": [
-            {"label": "Generate design", "command": "green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42", "reason": "The definition is valid and needs a fielding design."}
+            _step("Generate design", "green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42", "The definition is valid and needs a fielding design.")
         ],
         "fielding-ready": [
-            {"label": "Generate EDSL job", "command": "green design codegen main --job-name main", "reason": "Create inspectable fielding code."}
-        ],
-        "awaiting-fielding": [
-            {"label": "Plan fielding run", "command": "green plan field --design main --job-name main", "reason": "Get the exact external command and import follow-up."}
+            _step("Generate EDSL job", f"green design codegen {design_name} --job-name {design_name}", "Create an inspectable EDSL fielding job and handoff manifest.")
         ],
         "data-ready": [
-            {"label": "Estimate model", "command": "green estimate mnl --data <data> --name mnl_main --dry-run", "reason": "Check estimation inputs before running."}
+            _step("Check estimation inputs", f"green estimate mnl --data {data_name} --name mnl_main --dry-run", "Validate model inputs before fitting the local baseline.")
         ],
         "report-ready": [
-            {"label": "Save report", "command": "green report save --name importance_main --kind importance --input <model>", "reason": "Persist a report artifact."}
+            _step("Save report", f"green report save --name importance_main --kind importance --input {model_name}", "Persist a report artifact.")
         ],
         "complete": [
-            {"label": "Inspect status", "command": "green status", "reason": "Review artifacts and possible iterations."}
+            _step("Inspect completed study", "green status", "Review artifacts and possible iterations.")
         ],
     }
     return steps.get(phase, [])
@@ -100,7 +140,7 @@ def phase_state(store: Store | None) -> dict:
         "counts": counts(store),
         "head_seq": state.get("head_seq", 0),
         "checklist": checklist(phase),
-        "recommended_next_steps": next_steps(phase),
+        "recommended_next_steps": next_steps(phase, store),
     }
 
 

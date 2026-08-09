@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import typer
 
 from .errors import GreenError
+
+
+ENVELOPE_SCHEMA_VERSION = "1.0"
 
 
 def should_emit_json(human_flag: bool) -> bool:
@@ -27,7 +31,9 @@ def make_payload(
     next_steps: list | None = None,
 ) -> dict[str, Any]:
     return {
+        "schema_version": ENVELOPE_SCHEMA_VERSION,
         "command": command,
+        "argv": sys.argv[1:],
         "status": status,
         "project_root": str(project_root) if project_root else None,
         "data": data or {},
@@ -39,7 +45,9 @@ def make_payload(
 
 
 def emit_json(payload: dict) -> None:
-    typer.echo(json.dumps(payload, indent=2, sort_keys=False))
+    # The agent contract is exactly one compact JSON value on stdout. Progress
+    # belongs on stderr and human rendering is opt-in with --human.
+    typer.echo(json.dumps(payload, separators=(",", ":"), sort_keys=False))
 
 
 def _human_fallback(command: str, data: dict | None, next_steps: list | None) -> str:

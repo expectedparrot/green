@@ -400,6 +400,53 @@ def status(ctx: typer.Context) -> None:
         fail("green status", None, exc, opts.human)
 
 
+@app.command("guide")
+def guide(ctx: typer.Context) -> None:
+    """Return the authoritative agent workflow contract and current state."""
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx, require=False)
+        workflow = phase_state(store)
+        finish(
+            "green guide",
+            store.root if store else None,
+            {
+                "authority": "Run `green next` after every completed stage and follow its returned action.",
+                "agent_contract": {
+                    "output": "Exactly one schema-versioned JSON envelope is written to stdout unless --human is used.",
+                    "state": "Durable project state and provenance live under .green/.",
+                    "execution_boundary": "Green builds and validates fielding jobs; external model execution requires an inspectable plan and user approval.",
+                    "resume": "After external execution, import the declared result artifact and run green next again.",
+                },
+                "workflow": workflow,
+                "documentation": {"tutorial": "docs/index.html", "topics_command": "green docs list"},
+            },
+            next_steps=workflow["recommended_next_steps"],
+            human=opts.human,
+        )
+    except Exception as exc:
+        fail("green guide", None, exc, opts.human)
+
+
+@app.command("next")
+def next_command(ctx: typer.Context) -> None:
+    """Return the single state-aware action an agent should take next."""
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx, require=False)
+        workflow = phase_state(store)
+        actions = workflow["recommended_next_steps"]
+        finish(
+            "green next",
+            store.root if store else None,
+            {"phase": workflow["phase"], "action": actions[0] if actions else None, "checklist": workflow["checklist"]},
+            next_steps=actions[:1],
+            human=opts.human,
+        )
+    except Exception as exc:
+        fail("green next", None, exc, opts.human)
+
+
 @app.command("show")
 def show(ctx: typer.Context, name: str | None = typer.Argument(None), at: str | None = typer.Option(None, "--at")) -> None:
     opts = ctx_opts(ctx)
@@ -1300,6 +1347,7 @@ def design_codegen(
             dimension_meta=dimension_meta,
         )
         manifest = {
+            "schema_version": "1.0",
             "generation_id": generation_id,
             "kind": "edsl-fielding",
             "created_at": utc_now(),
@@ -1307,7 +1355,13 @@ def design_codegen(
             "agent_list": {"name": agent_list, "hash": agent_list_hash} if agent_list else None,
             "model": model,
             "files": [],
-            "run": {"cwd": str(work_rel), "argv": ["python", "run_survey.py"], "expected_outputs": [str(work_rel / "results" / "results.json")]},
+            "handoff": {
+                "protocol": "green-edsl-handoff-v1",
+                "build": {"argv": ["python", str(work_rel / "run_survey.py"), "--build-job", str(work_rel / "jobs.json")], "expected_outputs": [str(work_rel / "jobs.json")]},
+                "execute": {"argv": ["ep", "run", "--jobs", str(work_rel / "jobs.json"), "--output", str(work_rel / "results" / "edsl_results.json")], "expected_outputs": [str(work_rel / "results" / "edsl_results.json")], "requires_user_approval": True},
+                "normalize": {"argv": ["python", str(work_rel / "run_survey.py"), "--normalize-results", str(work_rel / "results" / "edsl_results.json"), "--output", str(work_rel / "results" / "results.json")], "expected_outputs": [str(work_rel / "results" / "results.json")]},
+            },
+            "run": {"cwd": str(work_rel), "argv": ["python", "run_survey.py"], "expected_outputs": [str(work_rel / "results" / "results.json")], "note": "Compatibility shortcut; the canonical agent handoff is handoff.build/execute/normalize."},
             "humanize": {"cwd": str(work_rel), "argv": ["python", "run_survey.py", "--humanize"], "expected_outputs": [str(work_rel / "results" / "human_survey.json")]},
             "record_after": {"command": f"green data import-edsl {work_rel / 'results' / 'results.json'} --design {name} --name field_run_1"},
         }
@@ -1317,10 +1371,14 @@ def design_codegen(
         gen_abs.mkdir(parents=True, exist_ok=True)
         (gen_abs / "run_survey.py").write_text(script, encoding="utf-8")
         write_json(gen_abs / "design_payload.json", codegen_payload)
-        (gen_abs / "Makefile").write_text("run:\n\tpython run_survey.py\n\nhumanize:\n\tpython run_survey.py --humanize\n\nhumanize-dry-run:\n\tpython run_survey.py --humanize-dry-run\n", encoding="utf-8")
+        (gen_abs / "Makefile").write_text("build-job:\n\tpython run_survey.py --build-job jobs.json\n\nrun-job: build-job\n\tep run --jobs jobs.json --output results/edsl_results.json\n\nnormalize:\n\tpython run_survey.py --normalize-results results/edsl_results.json --output results/results.json\n\nrun:\n\tpython run_survey.py\n\nhumanize:\n\tpython run_survey.py --humanize\n\nhumanize-dry-run:\n\tpython run_survey.py --humanize-dry-run\n", encoding="utf-8")
         (gen_abs / "README.md").write_text(
             f"# green job {job}\n\n"
-            "Run `python run_survey.py` from this directory for model-agent fielding.\n\n"
+            "Canonical agent handoff:\n\n"
+            "1. `python run_survey.py --build-job jobs.json`\n"
+            "2. After approval: `ep run --jobs jobs.json --output results/edsl_results.json`\n"
+            "3. `python run_survey.py --normalize-results results/edsl_results.json --output results/results.json`\n\n"
+            "`python run_survey.py` remains a compatibility shortcut that builds and runs in-process.\n\n"
             "Run `python run_survey.py --humanize` to create a Coop human survey URL. "
             "Use `python run_survey.py --humanize-dry-run` to validate the humanize output locally.\n",
             encoding="utf-8",
@@ -1417,7 +1475,11 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
                 },
                 "cost_note": "Provider cost depends on the selected EDSL model and cache status.",
             },
-            "commands": [{"cwd": str(Path("green_jobs") / job), "argv": ["python", "run_survey.py"], "expected_outputs": [str(Path("green_jobs") / job / "results" / "results.json")]}],
+            "commands": [
+                {"stage": "build", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--build-job", f"green_jobs/{job}/jobs.json"], "expected_outputs": [f"green_jobs/{job}/jobs.json"], "requires_user_approval": False},
+                {"stage": "execute", "cwd": ".", "argv": ["ep", "run", "--jobs", f"green_jobs/{job}/jobs.json", "--output", f"green_jobs/{job}/results/edsl_results.json"], "expected_outputs": [f"green_jobs/{job}/results/edsl_results.json"], "requires_user_approval": True},
+                {"stage": "normalize", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--normalize-results", f"green_jobs/{job}/results/edsl_results.json", "--output", f"green_jobs/{job}/results/results.json"], "expected_outputs": [f"green_jobs/{job}/results/results.json"], "requires_user_approval": False},
+            ],
             "record_after": {"command": f"green data import-edsl green_jobs/{job}/results/results.json --design {design} --name field_run_1"},
         }
         progress(opts, "green plan field", "write", "Writing durable plan artifact.", name=name)
