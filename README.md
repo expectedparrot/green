@@ -1,6 +1,10 @@
 # green — conjoint and preference-study CLI
 <!-- id: green/green -->
 
+<p align="center">
+  <img src="docs/assets/green-conjoint-artwork.png" width="810" alt="Expected Parrot choosing between premium and basic birdseed options in a conjoint price tradeoff">
+</p>
+
 `green` is an agent-first CLI for conjoint analysis and discrete-choice
 experiments. The agent and user define attributes (e.g. brand, price,
 RAM) and their levels together; `green` builds a choice-task design,
