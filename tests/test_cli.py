@@ -77,10 +77,10 @@ def test_codegen_exposes_ep_handoff_contract(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    generated = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--output-dir", str(project / "green_jobs/main")]))
     handoff = generated["data"]["manifest"]["handoff"]
     assert handoff["protocol"] == "green-edsl-handoff-v2"
-    assert handoff["inspect"]["argv"] == ["ep", "inspect", "green_jobs/main/jobs.ep"]
+    assert handoff["inspect"]["argv"] == ["ep", "inspect", str(project / "green_jobs/main/jobs.ep")]
     assert handoff["execute"]["argv"][:2] == ["ep", "run"]
     assert handoff["execute"]["requires_user_approval"] is True
     from edsl import Jobs, Survey
@@ -160,8 +160,10 @@ def test_prohibited_and_small_profile_designs_expose_identifiability_truth(tmp_p
     assert isinstance(diagnostics["blocking_issues"], list)
 
 
-def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path):
+def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path, monkeypatch):
     project = tmp_path / "study"
+    project.mkdir()
+    monkeypatch.chdir(project)
 
     def next_action():
         return payload(runner.invoke(app, ["--project-dir", str(project), "next"]))["data"]
@@ -182,7 +184,7 @@ def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path)
     assert plan_action["phase"] == "awaiting-fielding"
     plan = run_green_action(plan_action)
     stages = {item["stage"]: item for item in plan["data"]["plan"]["commands"]}
-    assert stages["cost"]["argv"] == ["ep", "jobs", "cost", "green_jobs/main/jobs.ep"]
+    assert stages["cost"]["argv"] == ["ep", "jobs", "cost", "jobs.ep"]
     assert stages["execute"]["requires_user_approval"] is True
     assert stages["import"]["argv"][:3] == ["green", "--project-dir", str(project.resolve())]
 
@@ -192,9 +194,9 @@ def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path)
     assert paid_action["may_spend_money"] is True
 
     # Supply a native Results package without executing the paid action.
-    mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
+    mapping = json.loads((project / "question-map.json").read_text())
     answers = {name: task["options"][0]["label"] for name, task in mapping.items()}
-    write_results_ep(project / "green_jobs/main/results.ep", {"r001": answers})
+    write_results_ep(project / "results.ep", {"r001": answers})
     assert next_action()["recommended"]["label"] == "Register completed fielding results"
     run_green_action(next_action())
     assert next_action()["phase"] == "data-quality"
@@ -611,8 +613,8 @@ def test_option_none_design_and_codegen(tmp_path):
     assert len(none_rows) == 1
     assert none_rows[0]["brand"] is None
 
-    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
-    assert built["artifacts"]["working"].endswith("green_jobs/main")
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--output-dir", str(project / "green_jobs/main")]))
+    assert built["artifacts"]["output_dir"].endswith("green_jobs/main")
     mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
     assert any(option["label"] == "None of these" for task in mapping.values() for option in task["options"])
     answers = {name: task["options"][0]["label"] for name, task in mapping.items()}
@@ -875,8 +877,8 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
     imported_stub = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "normalized.json", "--design", "main", "--name", "normalized_run"]))
     assert imported_stub["data"]["data"]["n_response_rows"] == stub["data"]["data"]["n_response_rows"]
 
-    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--agent-list", "panel"]))
-    assert built["artifacts"]["working"].endswith("green_jobs/main")
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--agent-list", "panel", "--output-dir", str(project / "green_jobs/main")]))
+    assert built["artifacts"]["output_dir"].endswith("green_jobs/main")
     assert built["data"]["manifest"]["agent_list"]["name"] == "panel"
     from edsl import AgentList, Jobs, Survey
     assert isinstance(Survey.git.load(project / "green_jobs/main/survey.ep"), Survey)
@@ -1093,7 +1095,7 @@ def test_field_build_threads_description_and_labels_into_survey(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "d", "Dell Computers"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "h", "HP Inc."]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--output-dir", str(project / "green_jobs/main")]))
     from edsl import Survey
     survey = Survey.git.load(project / "green_jobs/main/survey.ep")
     serialized = json.dumps(survey.to_dict())
@@ -1214,7 +1216,7 @@ def test_field_build_formats_usd_with_dollar_sign(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "m", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "m", "--job-name", "m"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "m", "--job-name", "m", "--output-dir", str(project / "green_jobs/m")]))
     mapping = json.loads((project / "green_jobs/m/question-map.json").read_text())
     labels = [option["label"] for task in mapping.values() for option in task["options"]]
     assert any("$3.00" in label for label in labels)
@@ -1245,7 +1247,7 @@ def test_maxdiff_native_ep_vertical_slice(tmp_path):
     assert balance["exposure_range"][1] - balance["exposure_range"][0] <= 1
     assert generated["data"]["design"]["schema"] == "maxdiff-design-v1"
 
-    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--output-dir", str(project / "green_jobs/main")]))
     assert built["data"]["manifest"]["handoff"]["protocol"] == "green-edsl-handoff-v2"
     from edsl import Jobs, Survey
     survey = Survey.git.load(project / "green_jobs/main/survey.ep")
@@ -1362,7 +1364,7 @@ def test_defaults_config_precedence_and_agent_list_import(tmp_path):
     assert [row["id"] for row in imported["data"]["agent_list"]["agents"]] == ["buyer_a", "r002"]
 
 
-def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path):
+def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path, monkeypatch):
     project = tmp_path / "pricing"
     initialized = payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "gabor-granger", "--description", "Dinner for a two-person household"]))
     assert initialized["next_steps"][0]["argv"][3:5] == ["product", "describe"]
@@ -1374,11 +1376,15 @@ def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "price-point", "add", "20", "30", "40"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "Shopper"]))
+    monkeypatch.chdir(project)
     built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "pricing", "--agent-list", "panel"]))
     assert built["data"]["manifest"]["design"]["name"] is None
-    assert (project / "green_jobs/pricing/jobs.ep").exists()
+    assert built["artifacts"]["jobs"] == str(project / "jobs.ep")
+    assert (project / "jobs.ep").exists()
+    assert not (project / "green_jobs").exists()
+    assert built["data"]["manifest"]["handoff"]["inspect"]["argv"] == ["ep", "inspect", "jobs.ep"]
     from edsl import Survey
-    survey = Survey.git.load(project / "green_jobs/pricing/survey.ep")
+    survey = Survey.git.load(project / "survey.ep")
     question_text = survey.questions[0].question_text
     assert "Product: box" in question_text
     assert "Description: Meal box with three dinners" in question_text

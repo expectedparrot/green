@@ -50,14 +50,15 @@
 
   <h2>4. Build native EDSL packages</h2>
   <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap field build \
-  <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--agent-list</span> panel</code></pre>
+  <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--agent-list</span> panel \
+  <span class="option">--output-dir</span> examples/maxdiff-roadmap</code></pre>
   <details><summary>Show generated artifacts</summary><pre><code>{
   "status": "ok",
   "artifacts": {
-    "survey": "green_jobs/roadmap_piped/survey.ep",
-    "agent_list": "green_jobs/roadmap_piped/agent_list.ep",
-    "jobs": "green_jobs/roadmap_piped/jobs.ep",
-    "mapping": "green_jobs/roadmap_piped/question-map.json"
+    "survey": "examples/maxdiff-roadmap/survey.ep",
+    "agent_list": "examples/maxdiff-roadmap/agent_list.ep",
+    "jobs": "examples/maxdiff-roadmap/jobs.ep",
+    "mapping": "examples/maxdiff-roadmap/question-map.json"
   }
 }</code></pre></details>
   <p>The files are native, git-backed EDSL objects rather than generated Python. Green also writes the mapping used to normalize EDSL answers back into item-level response rows.</p>
@@ -70,8 +71,8 @@ Do not select the item you chose as best.</code></pre>
   <p>The reference makes EDSL administer the best question first and puts its answer into the follow-up prompt.</p>
 
   <h2>5. Inspect cost before execution</h2>
-  <pre class="command"><code><span class="program">ep</span> inspect green_jobs/roadmap_piped/jobs.ep
-<span class="program">ep</span> jobs cost green_jobs/roadmap_piped/jobs.ep <span class="option">--model</span> gpt-5.4-mini
+  <pre class="command"><code><span class="program">ep</span> inspect examples/maxdiff-roadmap/jobs.ep
+<span class="program">ep</span> jobs cost examples/maxdiff-roadmap/jobs.ep <span class="option">--model</span> gpt-5.4-mini
 <span class="program">green</span> plan field <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped</code></pre>
   <details><summary>Show the reviewed plan</summary><pre><code>{
   "respondents": 6,
@@ -83,8 +84,8 @@ Do not select the item you chose as best.</code></pre>
   "requires_user_approval": true
 }</code></pre></details>
   <div class="note"><strong>Execution boundary.</strong> Building, inspecting, and pricing the package are local or read-only actions. The following <code>ep run</code> was executed only after the user reviewed and approved the plan.</div>
-  <pre class="command"><code><span class="program">ep</span> run green_jobs/roadmap_piped/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
-  <span class="option">--output</span> green_jobs/roadmap_piped/results.ep</code></pre>
+  <pre class="command"><code><span class="program">ep</span> run examples/maxdiff-roadmap/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
+  <span class="option">--output</span> examples/maxdiff-roadmap/results.ep</code></pre>
   <details><summary>Show execution outcome</summary><pre><code>{
   "completed": 6,
   "failed": 0,
@@ -94,12 +95,12 @@ Do not select the item you chose as best.</code></pre>
   <h2>6. Administer the same survey to humans</h2>
   <p>Humanize renders the saved Survey as a respondent-facing web study. Preview mode does not save answers; the created survey has a durable UUID and respondent URL.</p>
   <pre class="command"><code><span class="program">ep</span> humanize preview \
-  <span class="option">--survey</span> green_jobs/roadmap_piped/survey.ep \
-  <span class="option">--schema</span> green_jobs/roadmap_piped/humanize-schema.json
+  <span class="option">--survey</span> examples/maxdiff-roadmap/survey.ep \
+  <span class="option">--schema</span> examples/maxdiff-roadmap/humanize-schema.json
 
 <span class="program">ep</span> humanize create \
-  <span class="option">--jobs</span> green_jobs/roadmap_piped/jobs.ep \
-  <span class="option">--schema</span> green_jobs/roadmap_piped/humanize-schema.json \
+  <span class="option">--survey</span> examples/maxdiff-roadmap/survey.ep \
+  <span class="option">--schema</span> examples/maxdiff-roadmap/humanize-schema.json \
   <span class="option">--name</span> <span class="string">"Green MaxDiff roadmap tutorial"</span>
 
 <span class="program">green</span> field register roadmap_piped \
@@ -113,13 +114,13 @@ Do not select the item you chose as best.</code></pre>
   <figure><img src="assets/maxdiff-humanize.png" alt="Humanize preview showing the first MaxDiff best-choice question with four roadmap priorities"><figcaption>The live respondent preview. The next screen pipes the selected best item into the worst-choice question and instructs the respondent to choose a different item.</figcaption></figure>
   <p>After human fielding, fetch a typed Results package and import it through the same Green contract used for model responses:</p>
   <pre class="command"><code><span class="program">ep</span> humanize responses a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd \
-  <span class="option">--output</span> green_jobs/roadmap_piped/human-results.ep
-<span class="program">green</span> data import-edsl green_jobs/roadmap_piped/human-results.ep \
+  <span class="option">--output</span> examples/maxdiff-roadmap/human-results.ep
+<span class="program">green</span> data import-edsl examples/maxdiff-roadmap/human-results.ep \
   <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> human_field_run</code></pre>
   <p>No human responses were fabricated for this tutorial; the screenshot uses <code>?save_response=false</code>.</p>
 
   <h2>7. Import model responses and inspect quality</h2>
-  <pre class="command"><code><span class="program">green</span> data import-edsl green_jobs/roadmap_piped/results.ep \
+  <pre class="command"><code><span class="program">green</span> data import-edsl examples/maxdiff-roadmap/results.ep \
   <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> corrected_field_run
 <span class="program">green</span> data quality corrected_field_run
 <span class="program">green</span> next</code></pre>
@@ -210,7 +211,7 @@ Do not select the item you chose as best.</code></pre>
 }</code></pre></details>
 
   <h2>Reproduce and audit</h2>
-  <p>The concise audit record is checked in as <a href="../examples/maxdiff-roadmap/results-summary.json"><code>results-summary.json</code></a>. Green’s live provenance is under <code>.green/</code>; generated EDSL objects and the typed Results package are under <code>green_jobs/</code>.</p>
+  <p>The concise audit record is checked in as <a href="../examples/maxdiff-roadmap/results-summary.json"><code>results-summary.json</code></a>. Green’s durable provenance is under <code>.green/</code>; this tutorial places public EDSL objects and Results explicitly under <code>examples/maxdiff-roadmap/</code>.</p>
   <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap next</code></pre>
   <details><summary>Show final state</summary><pre><code>{"phase":"verification-ready","blockers":[],"recommended":{"command":"green report maxdiff roadmap_maxdiff"}}</code></pre></details>
   <footer>Green · agent-first conjoint and preference studies · <a href="index.html">Worked conjoint tutorial</a></footer>

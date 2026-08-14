@@ -151,7 +151,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
 
     if phase == "awaiting-fielding" and generated:
         generated_item = generated[job_name]
-        work_dir = generated_item.get("copied_to") or f"green_jobs/{job_name}"
+        work_dir = generated_item.get("copied_to") or generated_item.get("path")
         results_path = Path(work_dir) / "results.ep"
         jobs_path = Path(work_dir) / "jobs.ep"
         suggested_model = (generated_item.get("params") or {}).get("model") or "gpt-5.4-mini"

@@ -20,7 +20,7 @@ Build and inspect native Expected Parrot packages:
 
 ```bash
 green field build --design main --job-name main --agent-list panel
-ep inspect green_jobs/main/jobs.ep
+ep inspect jobs.ep
 green plan field --design main --job-name main
 ```
 
@@ -31,7 +31,7 @@ and complete task coverage.
 After approved fielding, register the native Results package and estimate:
 
 ```bash
-green data import-edsl green_jobs/main/results.ep \
+green data import-edsl results.ep \
   --design main --job-name main --name field_run
 green data quality field_run
 green estimate mnl --data field_run --name maxdiff_mnl

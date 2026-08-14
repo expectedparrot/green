@@ -8,7 +8,7 @@ green field build --design main --job-name main --agent-list panel
 ```
 
 This writes an immutable generation under `.green/generated/` and a reviewable
-working copy under `green_jobs/main/`:
+public working copy in the current directory (or the explicit `--output-dir`):
 
 - `survey.ep`: typed EDSL Survey package.
 - `agent_list.ep`: typed EDSL AgentList package when a panel is supplied.
@@ -25,23 +25,23 @@ working copy under `green_jobs/main/`:
 Inspect and estimate before requesting approval:
 
 ```bash
-ep inspect green_jobs/main/jobs.ep
-ep jobs cost green_jobs/main/jobs.ep
+ep inspect jobs.ep
+ep jobs cost jobs.ep
 green plan field --design main --job-name main
 ```
 
 Only after the user approves the fielding plan:
 
 ```bash
-ep run green_jobs/main/jobs.ep \
+ep run jobs.ep \
   --model <model-name> \
-  --output green_jobs/main/results.ep
+  --output results.ep
 ```
 
 Register and normalize the returned Results package:
 
 ```bash
-green data import-edsl green_jobs/main/results.ep \
+green data import-edsl results.ep \
   --design main --job-name main --name field_run_1
 ```
 
@@ -50,10 +50,10 @@ green data import-edsl green_jobs/main/results.ep \
 Preview the instrument locally, then create it only after approval:
 
 ```bash
-ep humanize preview --survey green_jobs/main/survey.ep
+ep humanize preview --survey survey.ep
 ep humanize create \
-  --jobs green_jobs/main/jobs.ep \
-  --schema green_jobs/main/humanize-schema.json \
+  --survey survey.ep \
+  --schema humanize-schema.json \
   --name "Laptop conjoint"
 ```
 
@@ -66,8 +66,8 @@ green field register main --human-survey <uuid>
 Retrieve and ingest responses as the same native Results type:
 
 ```bash
-ep humanize responses <uuid> --output green_jobs/main/results.ep
-green data import-edsl green_jobs/main/results.ep \
+ep humanize responses <uuid> --output results.ep
+green data import-edsl results.ep \
   --design main --job-name main --name human_field_run_1
 ```
 

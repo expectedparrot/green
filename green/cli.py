@@ -1654,8 +1654,9 @@ def design_codegen(
     agent_list: str | None = typer.Option(None, "--agent-list"),
     job_name: str | None = typer.Option(None, "--job-name"),
     model: str = typer.Option("gpt-5.4-mini", "--model"),
+    output_dir: Path = typer.Option(Path("."), "--output-dir", help="Public artifact directory; defaults to the current working directory."),
     copy_working: bool = typer.Option(True, "--copy-working/--no-copy-working"),
-    replace_generated: bool = typer.Option(False, "--replace-generated"),
+    replace_generated: bool = typer.Option(False, "--replace", "--replace-generated", help="Replace existing files in the selected output directory."),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Compatibility alias for ``green field build``."""
@@ -1665,6 +1666,7 @@ def design_codegen(
         agent_list=agent_list,
         job_name=job_name,
         model=model,
+        output_dir=output_dir,
         copy_working=copy_working,
         replace_generated=replace_generated,
         dry_run=dry_run,
@@ -1679,8 +1681,8 @@ def field_build(
     agent_list: str | None = typer.Option(None, "--agent-list"),
     job_name: str | None = typer.Option(None, "--job-name"),
     model: str = typer.Option("gpt-5.4-mini", "--model"),
-    copy_working: bool = typer.Option(True, "--copy-working/--no-copy-working"),
-    replace_generated: bool = typer.Option(False, "--replace-generated"),
+    output_dir: Path = typer.Option(Path("."), "--output-dir", help="Public artifact directory; defaults to the current working directory."),
+    replace_generated: bool = typer.Option(False, "--replace", "--replace-generated", help="Replace existing files in the selected output directory."),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     _field_build(
@@ -1689,7 +1691,8 @@ def field_build(
         agent_list=agent_list,
         job_name=job_name,
         model=model,
-        copy_working=copy_working,
+        output_dir=output_dir,
+        copy_working=True,
         replace_generated=replace_generated,
         dry_run=dry_run,
         command="green field build",
@@ -1703,6 +1706,7 @@ def _field_build(
     agent_list: str | None,
     job_name: str | None,
     model: str,
+    output_dir: Path,
     copy_working: bool,
     replace_generated: bool,
     dry_run: bool,
@@ -1728,8 +1732,12 @@ def _field_build(
         generation_id = "gen_" + utc_now().replace("-", "").replace(":", "").replace(".", "")
         gen_rel = Path(".green") / "generated" / generation_id
         gen_abs = store.root / gen_rel
-        work_rel = Path("green_jobs") / job
-        work_abs = store.root / work_rel
+        work_abs = output_dir.resolve() if output_dir.is_absolute() else (Path.cwd() / output_dir).resolve()
+        try:
+            work_ref = work_abs.relative_to(store.root)
+        except ValueError:
+            work_ref = work_abs
+        public = lambda name: str((output_dir / name) if output_dir != Path(".") else Path(name))
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet") if design_event else {"study_type": study_type, "state": store.state()}
         codegen_payload = design_payload if special or store.project()["study_type"] == "maxdiff" else build_design_payload_for_codegen(design_payload)
         payload_bytes = json.dumps(codegen_payload, sort_keys=True).encode("utf-8")
@@ -1746,10 +1754,10 @@ def _field_build(
             }
             for dim_name, dim in dimensions_state.items()
         }
-        jobs_rel = work_rel / "jobs.ep"
-        survey_rel = work_rel / "survey.ep"
-        results_rel = work_rel / "results.ep"
-        schema_rel = work_rel / "humanize-schema.json"
+        jobs_rel = public("jobs.ep")
+        survey_rel = public("survey.ep")
+        results_rel = public("results.ep")
+        schema_rel = public("humanize-schema.json")
         manifest = {
             "schema_version": "2.0",
             "generation_id": generation_id,
@@ -1761,24 +1769,22 @@ def _field_build(
             "files": [],
             "handoff": {
                 "protocol": "green-edsl-handoff-v2",
-                "inspect": {"argv": ["ep", "inspect", str(jobs_rel)], "requires_user_approval": False},
-                "cost": {"argv": ["ep", "jobs", "cost", str(jobs_rel)], "requires_user_approval": False, "may_spend_money": False},
-                "execute": {"argv": ["ep", "run", str(jobs_rel), "--model", model, "--output", str(results_rel)], "expected_outputs": [str(results_rel)], "requires_user_approval": True},
-                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(results_rel), *( ["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported"},
+                "inspect": {"argv": ["ep", "inspect", jobs_rel], "requires_user_approval": False},
+                "cost": {"argv": ["ep", "jobs", "cost", jobs_rel], "requires_user_approval": False, "may_spend_money": False},
+                "execute": {"argv": ["ep", "run", jobs_rel, "--model", model, "--output", results_rel], "expected_outputs": [results_rel], "requires_user_approval": True},
+                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", results_rel, *( ["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported"},
             },
             "humanize": {
-                "preview": {"argv": ["ep", "humanize", "preview", "--survey", str(survey_rel)]},
-                "create": {"argv": ["ep", "humanize", "create", "--survey", str(survey_rel), "--schema", str(schema_rel), "--name", f"Green {study_type} — {job}"], "requires_user_approval": True},
+                "preview": {"argv": ["ep", "humanize", "preview", "--survey", survey_rel]},
+                "create": {"argv": ["ep", "humanize", "create", "--survey", survey_rel, "--schema", schema_rel, "--name", f"Green {study_type} — {job}"], "requires_user_approval": True},
                 "register": {"argv": ["green", "--project-dir", str(store.root), "field", "register", job, "--human-survey", "<uuid>"]},
-                "responses": {"argv": ["ep", "humanize", "responses", "<uuid>", "--output", str(results_rel)]},
+                "responses": {"argv": ["ep", "humanize", "responses", "<uuid>", "--output", results_rel]},
             },
             "record_after": {"command": f"green data import-edsl {results_rel}{f' --design {design}' if design else ''} --job-name {job} --name field_run_1"},
         }
         if dry_run:
             finish(command, store.root, {"dry_run": True, "manifest": manifest}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
             return
-        if work_abs.exists() and not replace_generated:
-            raise AlreadyExists("fielding job directory", str(work_rel))
         gen_abs.mkdir(parents=True, exist_ok=True)
         write_json(gen_abs / "design_payload.json", codegen_payload)
         built = build_special_edsl_artifacts(study_type=study_type, state=store.state(), agents=agents, directory=gen_abs, job_name=job) if special else build_edsl_artifacts(
@@ -1791,7 +1797,7 @@ def _field_build(
         )
         manifest["edsl"] = {"commits": built["commits"], "question_map": built["question_map"]}
         manifest["files"] = [
-            {"path": name, "kind": kind}
+            {"path": name, "kind": kind, "copied_to": str(work_ref / name) if copy_working else None}
             for kind, name in (("survey", "survey.ep"), ("jobs", "jobs.ep"), ("schema", "humanize-schema.json"), ("mapping", "question-map.json"), ("design", "design_payload.json"))
             if (gen_abs / name).exists()
         ]
@@ -1799,17 +1805,33 @@ def _field_build(
             manifest["files"].append({"path": "agent_list.ep", "kind": "agent_list"})
         write_json(gen_abs / "manifest.json", manifest)
         if copy_working:
-            if work_abs.exists():
-                shutil.rmtree(work_abs)
-            shutil.copytree(gen_abs, work_abs)
+            public_names = [entry["path"] for entry in manifest["files"]] + ["manifest.json"]
+            existing = [str(work_abs / name) for name in public_names if (work_abs / name).exists()]
+            if existing and not replace_generated:
+                raise AlreadyExists("fielding artifact", existing[0])
+            work_abs.mkdir(parents=True, exist_ok=True)
+            for name in public_names:
+                shutil.copy2(gen_abs / name, work_abs / name)
         artifact_hash = file_hash(gen_abs / "manifest.json")
         store.append_event(
             command,
             "code.generated",
-            {"name": job, "kind": "edsl-fielding-packages", "params": {"model": model, "design": design, "agent_list": agent_list}, "input_hash": design_event["artifact_hash"] if design_event else store.state()["head_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_rel) if copy_working else None},
+            {"name": job, "kind": "edsl-fielding-packages", "params": {"model": model, "design": design, "agent_list": agent_list, "output_dir": str(work_ref)}, "input_hash": design_event["artifact_hash"] if design_event else store.state()["head_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_ref) if copy_working else None},
         )
         warnings = [{"code": "DEPRECATED_COMMAND", "message": "Use `green field build` for new workflows."}] if command == "green design codegen" else []
-        finish(command, store.root, {"manifest": manifest}, artifacts={"generated": str(gen_abs), "working": str(work_abs) if copy_working else None, "jobs": str(work_abs / "jobs.ep") if copy_working else str(gen_abs / "jobs.ep")}, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        artifact_root = work_abs if copy_working else gen_abs
+        artifacts = {
+            "generated": str(gen_abs),
+            "output_dir": str(work_abs) if copy_working else None,
+            "jobs": str(artifact_root / "jobs.ep"),
+            "survey": str(artifact_root / "survey.ep"),
+            "mapping": str(artifact_root / "question-map.json"),
+            "schema": str(artifact_root / "humanize-schema.json"),
+            "manifest": str(artifact_root / "manifest.json"),
+        }
+        if (artifact_root / "agent_list.ep").exists():
+            artifacts["agent_list"] = str(artifact_root / "agent_list.ep")
+        finish(command, store.root, {"manifest": manifest}, artifacts=artifacts, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail(command, None, exc, opts.human)
 
@@ -1909,6 +1931,10 @@ def plan_field(ctx: typer.Context, design: str | None = typer.Option(None, "--de
             summary = {"n_tasks": len(question_map), "n_rows": len(question_map)}
         name = f"field_{job}"
         generated_params = store.state()["generated"].get(job, {}).get("params", {})
+        generated_item = store.state()["generated"].get(job, {})
+        package_ref = Path(generated_item.get("copied_to") or generated_item.get("path", "."))
+        jobs_path = str(package_ref / "jobs.ep")
+        results_path = str(package_ref / "results.ep")
         expected_interviews = len(agent_list_definition(require_agent_list_state(store, generated_params.get("agent_list")))["agents"]) if generated_params.get("agent_list") else 3
         suggested_model = generated_params.get("model") or "gpt-5.4-mini"
         questions_per_task = 2 if store.project()["study_type"] == "maxdiff" else 1
@@ -1934,12 +1960,12 @@ def plan_field(ctx: typer.Context, design: str | None = typer.Option(None, "--de
                 "cost_note": "Provider cost depends on the selected EDSL model and cache status.",
             },
             "commands": [
-                {"stage": "inspect", "cwd": ".", "argv": ["ep", "inspect", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False},
-                {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
-                {"stage": "execute", "cwd": ".", "argv": ["ep", "run", f"green_jobs/{job}/jobs.ep", "--model", suggested_model, "--output", f"green_jobs/{job}/results.ep"], "expected_outputs": [f"green_jobs/{job}/results.ep"], "requires_user_approval": True},
-                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results.ep", *(["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
+                {"stage": "inspect", "cwd": ".", "argv": ["ep", "inspect", jobs_path], "expected_outputs": [], "requires_user_approval": False},
+                {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", jobs_path], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
+                {"stage": "execute", "cwd": ".", "argv": ["ep", "run", jobs_path, "--model", suggested_model, "--output", results_path], "expected_outputs": [results_path], "requires_user_approval": True},
+                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", results_path, *(["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
             ],
-            "record_after": {"command": f"green data import-edsl green_jobs/{job}/results.ep{f' --design {design}' if design else ''} --job-name {job} --name field_run_1"},
+            "record_after": {"command": f"green data import-edsl {results_path}{f' --design {design}' if design else ''} --job-name {job} --name field_run_1"},
         }
         progress(opts, "green plan field", "write", "Writing durable plan artifact.", name=name)
         event, abs_path = write_plan_artifact(store, "green plan field", name, "field", {"design": design, "job_name": job}, plan)

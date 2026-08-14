@@ -87,8 +87,8 @@ green next
 Treat `green guide` and every action returned by `green next` as the source of
 truth. Run `green next` after every completed stage. Help me turn my research
 question into attributes and realistic levels instead of requiring a complete
-specification up front. Preserve Green's `.green/` provenance and inspect all
-generated files under `green_jobs/`.
+specification up front. Preserve Green's `.green/` provenance and inspect every
+public artifact at the explicit path returned by `green field build`.
 
 Before external fielding, show me the plan, selected model, respondent and
 prediction counts, expected outputs, runtime range, and cost risk. Do not run
@@ -311,12 +311,12 @@ clarifies the question.
 ## Outputs
 <!-- id: green/outputs -->
 
-All under `.green/` (durable) or `green_jobs/` (inspectable working
-code):
+Durable state lives under `.green/`; inspectable fielding packages go to the
+current directory by default or an explicit `--output-dir`:
 
 - `.green/designs/<name>/design.parquet` — the choice-task design.
-- `green_jobs/<name>/` — generated EDSL fielding code (inspect,
-  dry-run, then run externally).
+- `jobs.ep`, `survey.ep`, and optional `agent_list.ep` — public EDSL packages
+  in the selected output directory (inspect, then run externally).
 - `.green/data/<name>/` — imported response sets with quality reports.
 - `.green/models/<name>/` — fitted MNL / HB / latent-class models with
   part-worths and diagnostics.
@@ -348,7 +348,7 @@ each step in the early phases):
    alternatives-per-task with the user; defaults of 12 and 3 are
    reasonable.)
 5. `green field build --design <design>` — build native Survey,
-   AgentList, and Jobs `.ep` packages under `green_jobs/<design>/`.
+   AgentList, and Jobs `.ep` packages in cwd, or pass `--output-dir PATH`.
    (Before this: elicit population — model,
    humans, or import.)
 6. Inspect the Jobs package, then use `ep run` for model respondents or
@@ -461,12 +461,13 @@ green --project-dir ~/laptop-study level add screen 13in 15in 17in
 green --project-dir ~/laptop-study validate
 green --project-dir ~/laptop-study design generate --name main \
   --method bayesian-d-optimal --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
-green --project-dir ~/laptop-study field build --design main --job-name main
-ep inspect ~/laptop-study/green_jobs/main/jobs.ep
-ep run ~/laptop-study/green_jobs/main/jobs.ep --model gpt-5.4-mini \
-  --output ~/laptop-study/green_jobs/main/results.ep
+green --project-dir ~/laptop-study field build --design main --job-name main \
+  --output-dir ~/laptop-study
+ep inspect ~/laptop-study/jobs.ep
+ep run ~/laptop-study/jobs.ep --model gpt-5.4-mini \
+  --output ~/laptop-study/results.ep
 green --project-dir ~/laptop-study data import-edsl \
-  green_jobs/main/results.ep --design main --job-name main --name field_run_1
+  ~/laptop-study/results.ep --design main --job-name main --name field_run_1
 green --project-dir ~/laptop-study estimate mnl \
   --data field_run_1 --name mnl_main
 green --project-dir ~/laptop-study report partworths mnl_main
@@ -545,8 +546,8 @@ For full options, run `green <subcommand> --help`.
   interpretable.** Always run `report segments` and sanity-check before
   reporting.
 - **`field build` writes inspectable, git-backed `.ep` packages; the
-  canonical state stays in `.green/`.** Editing `green_jobs/<name>/`
-  directly will be overwritten only with explicit `--replace-generated`.
+  canonical state stays in `.green/`.** Public artifacts go to cwd or the
+  explicit `--output-dir`; existing files require `--replace`.
 - **After any external fielding run, `data import-edsl` first.** The
   import step normalizes schema and runs quality checks; estimation
   errors before import are usually really import errors.

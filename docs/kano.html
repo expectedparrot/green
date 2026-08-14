@@ -6,7 +6,7 @@
 <h2>2. Build the native jobs</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
 <span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Frequent productivity-app user"</span>
 <span class="program">green</span> field build <span class="option">--job-name</span> features <span class="option">--agent-list</span> panel
-<span class="program">ep</span> inspect green_jobs/features/jobs.ep
+<span class="program">ep</span> inspect jobs.ep
 <span class="program">green</span> plan field <span class="option">--job-name</span> features</code></pre><details><summary>Show fielding size</summary><pre><code>3 features × 2 paired questions = 6 calls per respondent</code></pre></details><p>The generated <code>question-map.json</code> binds each answer to a stable feature ID and direction.</p>
 <h2>3. Analyze real paired answers</h2><pre class="command"><code><span class="program">green</span> data import-kano examples/kano/responses.csv <span class="option">--name</span> feature_reactions
 <span class="program">green</span> data quality feature_reactions

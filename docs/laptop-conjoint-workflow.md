@@ -63,14 +63,14 @@ green --project-dir "$PROJECT" design inspect main
 green --project-dir "$PROJECT" design validate main
 
 green --project-dir "$PROJECT" field build --design main \
-  --job-name main --agent-list panel
+  --job-name main --agent-list panel --output-dir "$PROJECT"
 ```
 
 ## 5. Inspect And Price The Jobs Package
 
 ```bash
-ep inspect "$PROJECT/green_jobs/main/jobs.ep"
-ep jobs cost "$PROJECT/green_jobs/main/jobs.ep"
+ep inspect "$PROJECT/jobs.ep"
+ep jobs cost "$PROJECT/jobs.ep"
 green --project-dir "$PROJECT" plan field --design main --job-name main
 ```
 
@@ -80,9 +80,9 @@ before approving execution.
 ## 6. Run Real EDSL Fielding
 
 ```bash
-ep run "$PROJECT/green_jobs/main/jobs.ep" --model gpt-5.4-mini \
-  --output "$PROJECT/green_jobs/main/results.ep"
-green --project-dir "$PROJECT" data import-edsl green_jobs/main/results.ep \
+ep run "$PROJECT/jobs.ep" --model gpt-5.4-mini \
+  --output "$PROJECT/results.ep"
+green --project-dir "$PROJECT" data import-edsl "$PROJECT/results.ep" \
   --design main --job-name main --name field_run_1
 green --project-dir "$PROJECT" data quality field_run_1
 ```

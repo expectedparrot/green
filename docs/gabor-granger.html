@@ -72,19 +72,19 @@
 
   <h2>4. Build native, inspectable EDSL packages</h2>
   <pre class="command"><code><span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel</code></pre>
-  <details><summary>Show generated files</summary><pre><code>green_jobs/pricing/
-├── survey.ep             # four QuestionMultipleChoice objects
-├── agent_list.ep         # the four explicit agents above
-├── jobs.ep               # Survey × AgentList
-├── question-map.json     # question IDs → numeric prices
-├── humanize-schema.json
-└── manifest.json         # hashes and exact handoff commands</code></pre></details>
+  <details><summary>Show generated files</summary><pre><code>./survey.ep             # four QuestionMultipleChoice objects
+./agent_list.ep         # the four explicit agents above
+./jobs.ep               # Survey × AgentList
+./question-map.json     # question IDs → numeric prices
+./humanize-schema.json
+./manifest.json         # hashes and exact handoff commands</code></pre></details>
   <p>These are git-backed EDSL objects, not generated Python. The Jobs package contains the Survey and AgentList but no answers and no secretly selected model.</p>
+  <p><code>field build</code> writes public artifacts to the current directory by default and returns every exact path. To isolate them deliberately, pass an explicit directory such as <code>--output-dir fielding/pricing</code>; Green never invents a <code>green_jobs/</code> location.</p>
 
   <h2>5. Inspect what will actually be asked</h2>
-  <pre class="command"><code><span class="program">ep</span> inspect green_jobs/pricing/jobs.ep
-<span class="program">ep</span> inspect green_jobs/pricing/agent_list.ep
-<span class="program">ep</span> surveys questions green_jobs/pricing/survey.ep</code></pre>
+  <pre class="command"><code><span class="program">ep</span> inspect jobs.ep
+<span class="program">ep</span> inspect agent_list.ep
+<span class="program">ep</span> surveys questions survey.ep</code></pre>
   <details open><summary>Show the actual inspection shape</summary><pre><code>ep inspect jobs.ep
   length: 4 · question_count: 4 · agent_count: 4 · model_count: 0
   question_names: purchase_at_1 … purchase_at_4
@@ -111,32 +111,32 @@ ep surveys questions survey.ep
   <p>This is the review point for product wording, price units, agents, and question count. If any of it is wrong, edit Green state and rebuild; do not compensate with an unrecorded execution-time prompt.</p>
 
   <h2>6. Calculate the fielding burden before execution</h2>
-  <pre class="command"><code><span class="program">ep</span> jobs cost green_jobs/pricing/jobs.ep <span class="option">--model</span> gpt-5.4-mini
+  <pre class="command"><code><span class="program">ep</span> jobs cost jobs.ep <span class="option">--model</span> gpt-5.4-mini
 <span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre>
   <details><summary>Show the plan arithmetic</summary><pre><code>respondents          4
 questions each       4
 external model calls 16
 requires approval    true
-output               green_jobs/pricing/results.ep</code></pre></details>
+output               results.ep</code></pre></details>
   <div class="note"><strong>Approval boundary.</strong> Inspection and cost calculation are read-only. Do not run model fielding until the user has reviewed and approved the package and estimated cost.</div>
 
   <h2>7. Choose one administration path</h2>
   <p>For an approved synthetic-agent run:</p>
   <pre class="command"><code><span class="comment"># Only after explicit approval</span>
-<span class="program">ep</span> run green_jobs/pricing/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
-  <span class="option">--output</span> green_jobs/pricing/results.ep</code></pre>
+<span class="program">ep</span> run jobs.ep <span class="option">--model</span> gpt-5.4-mini \
+  <span class="option">--output</span> results.ep</code></pre>
   <p>For human respondents, preview and create a Humanize survey from the same reviewed package:</p>
-  <pre class="command"><code><span class="program">ep</span> humanize preview <span class="option">--survey</span> green_jobs/pricing/survey.ep
+  <pre class="command"><code><span class="program">ep</span> humanize preview <span class="option">--survey</span> survey.ep
 
-<span class="program">ep</span> humanize create <span class="option">--survey</span> green_jobs/pricing/survey.ep \
-  <span class="option">--schema</span> green_jobs/pricing/humanize-schema.json \
+<span class="program">ep</span> humanize create <span class="option">--survey</span> survey.ep \
+  <span class="option">--schema</span> humanize-schema.json \
   <span class="option">--name</span> <span class="string">"Weekly meal-box pricing"</span></code></pre>
   <details><summary>Show what differs between paths</summary><pre><code>Synthetic path: EDSL models answer as the four explicit agents.
 Humanize path:   Humans answer the same Survey in a web interface.
 Common contract: Results are returned as results.ep and normalized by Green.</code></pre></details>
 
   <h2>8. Import the returned Results package</h2>
-  <pre class="command"><code><span class="program">green</span> data import-edsl green_jobs/pricing/results.ep \
+  <pre class="command"><code><span class="program">green</span> data import-edsl results.ep \
   <span class="option">--job-name</span> pricing <span class="option">--name</span> field_run_1
 <span class="program">green</span> data quality field_run_1</code></pre>
   <details><summary>Show normalized rows</summary><pre><code>respondent_id,price,purchase

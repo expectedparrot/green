@@ -129,7 +129,9 @@ green design delete main --force
 
 `--tasks-per-respondent N` is honored exactly. If the profile space requires more than N tasks to cover all combinations, the generator samples N tasks deterministically (shuffle seeded with `--seed`) and emits a `TASKS_SUBSAMPLED` warning. If fewer than N combinations exist (e.g. tight prohibitions), it emits `TASKS_CAPPED` at the actual task count. The resulting `actual_tasks_per_respondent` and `full_factorial_tasks` are recorded in `meta.json`.
 
-Generated jobs live under both `.green/generated/<generation>/` and, by default, `green_jobs/<job-name>/`.
+Green keeps a durable provenance copy under `.green/generated/<generation>/`.
+Public artifacts are written to the current directory by default; pass
+`--output-dir PATH` to choose another explicit location.
 
 ## Fielding And Data
 
@@ -137,7 +139,7 @@ Generated jobs live under both `.green/generated/<generation>/` and, by default,
 green plan field --design main --job-name main
 green simulate stub --design main --name stub --seed 1 --respondents 3
 green data import responses.json --design main --name field
-green data import-edsl green_jobs/main/results.ep --design main --job-name main --name field_run_1
+green data import-edsl results.ep --design main --job-name main --name field_run_1
 green data quality field_run_1
 green data export field_run_1 --format csv
 green data export field_run_1 --format parquet

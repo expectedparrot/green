@@ -83,17 +83,17 @@
   <details><summary>Show generated artifacts</summary><pre><code>{
   "status": "ok",
   "artifacts": {
-    "survey": "green_jobs/laptop/survey.ep",
-    "agent_list": "green_jobs/laptop/agent_list.ep",
-    "jobs": "green_jobs/laptop/jobs.ep",
-    "mapping": "green_jobs/laptop/question-map.json"
+    "survey": "survey.ep",
+    "agent_list": "agent_list.ep",
+    "jobs": "jobs.ep",
+    "mapping": "question-map.json"
   }
 }</code></pre></details>
   <p><code>survey.ep</code>, <code>agent_list.ep</code>, and <code>jobs.ep</code> are native, git-backed EDSL objects. There is no generated Python script and no model embedded in the package.</p>
 
   <h2>6. Inspect and price before running</h2>
-  <pre class="command"><code><span class="program">ep</span> inspect green_jobs/laptop/jobs.ep
-<span class="program">ep</span> jobs cost green_jobs/laptop/jobs.ep <span class="option">--model</span> gpt-5.4-mini
+  <pre class="command"><code><span class="program">ep</span> inspect jobs.ep
+<span class="program">ep</span> jobs cost jobs.ep <span class="option">--model</span> gpt-5.4-mini
 <span class="program">green</span> plan field <span class="option">--design</span> main <span class="option">--job-name</span> laptop</code></pre>
   <details><summary>Show what the field plan records</summary><pre><code>{
   "kind": "field",
@@ -110,17 +110,17 @@
 
   <h2>7. Execute the reviewed package</h2>
   <pre class="command"><code><span class="comment"># Run only after explicit approval</span>
-<span class="program">ep</span> run green_jobs/laptop/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
-  <span class="option">--output</span> green_jobs/laptop/results.ep</code></pre>
+<span class="program">ep</span> run jobs.ep <span class="option">--model</span> gpt-5.4-mini \
+  <span class="option">--output</span> results.ep</code></pre>
   <details><summary>Show the expected execution shape</summary><pre><code>{
   "completed": 2,
   "failed": 0,
-  "output": "green_jobs/laptop/results.ep"
+  "output": "results.ep"
 }</code></pre></details>
   <p>The Results package contains answers together with agent and model provenance. Preserve it alongside the Jobs package: one records what was asked; the other records what answered.</p>
 
   <h2>8. Normalize and validate choices</h2>
-  <pre class="command"><code><span class="program">green</span> data import-edsl green_jobs/laptop/results.ep \
+  <pre class="command"><code><span class="program">green</span> data import-edsl results.ep \
   <span class="option">--design</span> main <span class="option">--job-name</span> laptop <span class="option">--name</span> field_run_1
 <span class="program">green</span> data quality field_run_1
 <span class="program">green</span> next</code></pre>
@@ -163,6 +163,6 @@ wtp         Utility difference divided by the negative price coefficient</code><
   <pre><code>Green: define → design → validate → jobs.ep + manifest
 EDSL: inspect → price → approved run → results.ep
 Green: import → quality → estimate → report → verify</code></pre>
-  <p>At each arrow, <code>green next</code> reports the current phase, blockers, and one executable next action. Durable state lives under <code>.green/</code>; fielding artifacts live under <code>green_jobs/</code>.</p>
+  <p>At each arrow, <code>green next</code> reports the current phase, blockers, and one executable next action. Durable provenance lives under <code>.green/</code>; public fielding artifacts are written to the current directory or the explicit <code>--output-dir</code>.</p>
   <footer>Green · agent-first conjoint and preference studies · <a href="maxdiff.html">MaxDiff</a> · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="van-westendorp.html">Van Westendorp</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer>
 </main><script src="assets/tutorial.js"></script></body></html>

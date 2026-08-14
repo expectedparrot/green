@@ -40,10 +40,10 @@ green stores a project as an event log plus derived artifacts.
 Generated working copies live outside `.green/`:
 
 ```text
-green_jobs/<job-name>/survey.ep/
-green_jobs/<job-name>/agent_list.ep/
-green_jobs/<job-name>/jobs.ep/
-green_jobs/<job-name>/manifest.json
+survey.ep/
+agent_list.ep/
+jobs.ep/
+manifest.json
 ```
 
 ## Events
@@ -75,7 +75,7 @@ Checks:
 - generated manifest files
 - generated working-copy drift
 
-Working-copy drift is a warning when an editable file under `green_jobs/` differs from the generated manifest.
+Working-copy drift is a warning when a public file in the selected output directory differs from the generated manifest.
 
 ## Inspection
 
