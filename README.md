@@ -24,10 +24,11 @@ surface as apparent zero preference.
 
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
 
-Also see the worked [MaxDiff](docs/maxdiff.html),
-[Gabor-Granger](docs/gabor-granger.html),
-[Van Westendorp](docs/van-westendorp.html), [Kano](docs/kano.html), and
-[TURF](docs/turf.html) tutorials.
+Also see the worked [MaxDiff](https://expectedparrot.github.io/green/maxdiff.html),
+[Gabor-Granger](https://expectedparrot.github.io/green/gabor-granger.html),
+[Van Westendorp](https://expectedparrot.github.io/green/van-westendorp.html),
+[Kano](https://expectedparrot.github.io/green/kano.html), and
+[TURF](https://expectedparrot.github.io/green/turf.html) tutorials.
 
 The exact worked inputs are checked in under `examples/`: the
 [MaxDiff roadmap study](examples/maxdiff-roadmap/README.md),
