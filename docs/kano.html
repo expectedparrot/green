@@ -1,16 +1,136 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | Kano tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked feature study</p><h1>Classify product features with Kano.</h1><p class="lede">Pair functional and dysfunctional questions, preserve the response matrix, and distinguish must-be, attractive, and performance features.</p>
-<h2>1. Define features</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> kano
-<span class="program">green</span> feature add offline <span class="option">--label</span> <span class="string">"Offline mode"</span>
-<span class="program">green</span> feature add sharing <span class="option">--label</span> <span class="string">"One-click sharing"</span>
-<span class="program">green</span> feature add dark_mode <span class="option">--label</span> <span class="string">"Dark mode"</span></code></pre><details><summary>Show response scale</summary><pre><code>Like · Expect · Neutral · Tolerate · Dislike</code></pre></details><p>Every feature produces two questions: how the respondent feels when it is present, and when it is absent.</p>
-<h2>2. Build the native jobs</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
-<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Frequent productivity-app user"</span>
-<span class="program">green</span> field build <span class="option">--job-name</span> features <span class="option">--agent-list</span> panel
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green Kano feature-classification tutorial with explicit product context, agents, paired questions, evaluation matrix, and coefficients."><title>Green | Kano tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head>
+<body><main>
+  <p class="kicker">Green · worked feature study</p>
+  <h1>Classify features for a productivity app.</h1>
+  <p class="lede">This tutorial makes the Kano machinery visible: the product and feature descriptions respondents see, the explicit sample, both questions in each pair, the response matrix, and the formulas behind classification and satisfaction coefficients.</p>
+
+  <h2>1. Define the product—not just feature IDs</h2>
+  <pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> kano \
+  <span class="option">--description</span> <span class="string">"Prioritizing features for a collaborative writing and notes app"</span>
+<span class="program">green</span> product describe writing_app \
+  <span class="option">--description</span> <span class="string">"A subscription app for writing, organizing notes, and collaborating across phone and desktop"</span>
+<span class="program">green</span> product show</code></pre>
+  <details><summary>Show persisted context</summary><pre><code>Product: writing app
+Description: A subscription app for writing, organizing notes,
+             and collaborating across phone and desktop
+Study context: Prioritizing features for a collaborative writing and notes app</code></pre></details>
+  <p>Kano questions are conditional reactions to features of a particular product. Green now requires the product definition; it no longer fields questions about an unexplained “this product.”</p>
+
+  <h2>2. Define what each feature actually does</h2>
+  <pre class="command"><code><span class="program">green</span> feature add offline <span class="option">--label</span> <span class="string">"Offline mode"</span> \
+  <span class="option">--description</span> <span class="string">"Read and edit documents without an internet connection; changes sync later"</span>
+<span class="program">green</span> feature add sharing <span class="option">--label</span> <span class="string">"One-click sharing"</span> \
+  <span class="option">--description</span> <span class="string">"Create a permissioned share link from any document in one action"</span>
+<span class="program">green</span> feature add dark_mode <span class="option">--label</span> <span class="string">"Dark mode"</span> \
+  <span class="option">--description</span> <span class="string">"Use a low-light color theme throughout the app"</span>
+<span class="program">green</span> feature list
+<span class="program">green</span> validate</code></pre>
+  <details><summary>Show the response scale</summary><pre><code>Like · Expect · Neutral · Tolerate · Dislike</code></pre></details>
+  <p>Stable IDs such as <code>offline</code> are analysis keys. Labels and descriptions are respondent-facing content. Each feature produces a functional question (feature present) and dysfunctional question (feature absent).</p>
+
+  <h2>3. Define respondents explicitly</h2>
+  <pre class="command"><code><span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--id</span> mobile_writer \
+  <span class="option">--persona</span> <span class="string">"Freelance writer who often works while traveling with unreliable connectivity"</span> \
+  <span class="option">--trait</span> <span class="string">primary_device=phone</span> <span class="option">--trait</span> <span class="string">collaboration=low</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> team_editor \
+  <span class="option">--persona</span> <span class="string">"Editor coordinating drafts and comments across a six-person team"</span> \
+  <span class="option">--trait</span> <span class="string">primary_device=desktop</span> <span class="option">--trait</span> <span class="string">collaboration=high</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> student \
+  <span class="option">--persona</span> <span class="string">"University student taking notes in lectures and libraries"</span> \
+  <span class="option">--trait</span> <span class="string">price_sensitivity=high</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> night_researcher \
+  <span class="option">--persona</span> <span class="string">"Researcher who reads and annotates long documents late at night"</span> \
+  <span class="option">--trait</span> <span class="string">low_light_use=high</span>
+<span class="program">green</span> agent-list show panel</code></pre>
+  <p>Green translates exactly these records into EDSL agents. It does not infer a target population, persona distribution, or sample size.</p>
+
+  <h2>4. Build and inspect the paired Survey</h2>
+  <pre class="command"><code><span class="program">green</span> field build <span class="option">--job-name</span> features <span class="option">--agent-list</span> panel
 <span class="program">ep</span> inspect jobs.ep
-<span class="program">green</span> plan field <span class="option">--job-name</span> features</code></pre><details><summary>Show fielding size</summary><pre><code>3 features × 2 paired questions = 6 calls per respondent</code></pre></details><p>The generated <code>question-map.json</code> binds each answer to a stable feature ID and direction.</p>
-<h2>3. Analyze real paired answers</h2><pre class="command"><code><span class="program">green</span> data import-kano examples/kano/responses.csv <span class="option">--name</span> feature_reactions
+<span class="program">ep</span> inspect agent_list.ep
+<span class="program">ep</span> surveys questions survey.ep</code></pre>
+  <details open><summary>Show one real question pair</summary><pre><code>kano_offline_functional · multiple_choice
+  Product: writing app
+  Description: A subscription app for writing, organizing notes,
+               and collaborating across phone and desktop
+  Feature: Offline mode
+  Feature description: Read and edit documents without an internet
+                       connection; changes sync later
+
+  If writing app had Offline mode, how would you feel?
+  Options: Like, Expect, Neutral, Tolerate, Dislike
+
+kano_offline_dysfunctional · multiple_choice
+  [same product and feature context]
+
+  If writing app did not have Offline mode, how would you feel?
+  Options: Like, Expect, Neutral, Tolerate, Dislike</code></pre></details>
+  <p>Three features create six questions per respondent. <code>question-map.json</code> records the stable feature ID and functional/dysfunctional direction for every answer.</p>
+
+  <h2>5. Review cost, then choose model or human administration</h2>
+  <pre class="command"><code><span class="program">ep</span> jobs cost jobs.ep <span class="option">--model</span> gpt-5.4-mini
+<span class="program">green</span> plan field <span class="option">--job-name</span> features</code></pre>
+  <details><summary>Show fielding arithmetic</summary><pre><code>4 agents × 3 features × 2 questions = 24 external model calls
+requires approval: true
+expected output: results.ep</code></pre></details>
+  <pre class="command"><code><span class="comment"># Model path—only after explicit approval</span>
+<span class="program">ep</span> run jobs.ep <span class="option">--model</span> gpt-5.4-mini <span class="option">--output</span> results.ep
+
+<span class="comment"># Human path—from the same reviewed Survey</span>
+<span class="program">ep</span> humanize preview <span class="option">--survey</span> survey.ep
+<span class="program">ep</span> humanize create <span class="option">--survey</span> survey.ep \
+  <span class="option">--schema</span> humanize-schema.json <span class="option">--name</span> <span class="string">"Writing app feature study"</span></code></pre>
+
+  <h2>6. Normalize paired answers</h2>
+  <pre class="command"><code><span class="program">green</span> data import-edsl results.ep \
+  <span class="option">--job-name</span> features <span class="option">--name</span> field_run_1
+<span class="program">green</span> data quality field_run_1</code></pre>
+  <details><summary>Show the long-row contract</summary><pre><code>respondent_id,feature_id,functional,dysfunctional
+mobile_writer,offline,like,dislike
+mobile_writer,sharing,neutral,neutral
+mobile_writer,dark_mode,tolerate,neutral</code></pre></details>
+  <p>Each row is one respondent-feature pair. Green preserves the two answers; classification happens during analysis rather than rewriting the source responses.</p>
+
+  <h2>7. Apply the Kano evaluation matrix</h2>
+  <details open><summary>Show the complete matrix</summary><pre><code>                    Dysfunctional answer
+Functional     Like   Expect  Neutral  Tolerate  Dislike
+Like             Q       A       A        A         O
+Expect           R       I       I        I         M
+Neutral          R       I       I        I         M
+Tolerate         R       I       I        I         M
+Dislike          R       R       R        R         Q
+
+A attractive · O one-dimensional · M must-be
+I indifferent · R reverse · Q questionable</code></pre></details>
+  <p>For example, “Like when present” plus “Dislike when absent” is one-dimensional. “Like when present” plus “Neutral when absent” is attractive. Green counts every resulting category by feature and reports the modal category without discarding the distribution.</p>
+
+  <h2>8. Reproduce the checked-in example</h2>
+  <pre class="command"><code><span class="program">green</span> data import-kano examples/kano/responses.csv <span class="option">--name</span> feature_reactions
 <span class="program">green</span> data quality feature_reactions
-<span class="program">green</span> report kano feature_reactions
-<span class="program">green</span> report save <span class="option">--name</span> feature_priorities <span class="option">--kind</span> kano <span class="option">--input</span> feature_reactions</code></pre><details><summary>Show classifications</summary><pre><code>dark_mode  must-be          satisfaction 0.25 · dissatisfaction -1.00
-offline    one-dimensional satisfaction 0.75 · dissatisfaction -0.75
-sharing    attractive       satisfaction 0.75 · dissatisfaction  0.00</code></pre></details><p>The modal category is accompanied by all category counts. Satisfaction and dissatisfaction coefficients retain ambiguity that a single label would hide.</p><footer>Green · <a href="van-westendorp.html">Van Westendorp</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>
+<span class="program">green</span> report kano feature_reactions</code></pre>
+  <details><summary>Show category counts</summary><pre><code>dark_mode  must-be          M 3 · O 1
+offline    one-dimensional O 2 · A 1 · M 1
+sharing    attractive       A 3 · I 1</code></pre></details>
+  <p>The checked-in four-respondent fixture exists to reproduce the calculation. It is not presented as population evidence or as output from the four illustrative agents.</p>
+
+  <h2>9. Understand the coefficients</h2>
+  <pre><code>denominator = A + O + M + I
+
+satisfaction    =  (A + O) / denominator
+dissatisfaction = -(M + O) / denominator</code></pre>
+  <details><summary>Show the resulting decision table</summary><pre><code>feature    modal category    satisfaction  dissatisfaction
+dark_mode must-be               0.25          -1.00
+offline   one-dimensional       0.75          -0.75
+sharing   attractive            0.75           0.00</code></pre></details>
+  <p>Reverse and questionable responses remain in category counts but are excluded from these two coefficient denominators. A coefficient is descriptive of this sample, not a causal estimate of adoption.</p>
+
+  <h2>10. Save the auditable decision artifact</h2>
+  <pre class="command"><code><span class="program">green</span> report save <span class="option">--name</span> feature_priorities \
+  <span class="option">--kind</span> kano <span class="option">--input</span> feature_reactions
+<span class="program">green</span> report list
+<span class="program">green</span> validate <span class="option">--require-report</span> kano</code></pre>
+  <p>The saved JSON retains category counts, modal classifications, coefficients, and data provenance. The Markdown, SVG, and HTML outputs are views of that same calculation.</p>
+  <footer>Green · <a href="van-westendorp.html">Van Westendorp</a> · <a href="turf.html">TURF</a> · <a href="gabor-granger.html">Gabor-Granger</a></footer>
+</main><script src="assets/tutorial.js"></script></body></html>

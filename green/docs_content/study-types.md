@@ -6,8 +6,8 @@ green implements six end-to-end study types.
 - `maxdiff`: item lists, deterministic balanced item-set designs, native EDSL fielding packages, Results ingestion, pooled paired MNL utilities, and ranking reports.
 - `gabor-granger`: product and price ladders, yes/no purchase-intent fielding, demand and revenue curves.
 - `van-westendorp`: four numerical price-meter questions, inversion diagnostics, and PMC/PME/OPP/IPP intersections.
-- `kano`: paired functional/dysfunctional feature questions, Kano classification, and satisfaction coefficients.
-- `turf`: binary item incidence and exhaustive portfolio reach through a chosen maximum size.
+- `kano`: an explicit product plus described features, paired functional/dysfunctional questions, Kano classification, and satisfaction coefficients.
+- `turf`: explicitly labeled options in a recorded study context, binary item incidence, and exhaustive portfolio reach through a chosen maximum size.
 
 ## Specified For Later
 

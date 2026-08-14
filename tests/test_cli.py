@@ -1423,3 +1423,48 @@ def test_van_westendorp_fielding_exposes_product_context_and_currency(tmp_path, 
     quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "observed"]))
     assert quality["data"]["inversions"] == 0
     assert quality["data"]["inversion_rate"] == 0
+
+
+def test_kano_requires_and_fields_explicit_product_and_feature_context(tmp_path, monkeypatch):
+    project = tmp_path / "kano"
+    initialized = payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "kano", "--description", "Feature priorities for a writing app"]))
+    assert initialized["next_steps"][0]["argv"][3:5] == ["product", "describe"]
+    payload(runner.invoke(app, ["--project-dir", str(project), "product", "describe", "writing_app", "--description", "Collaborative notes across phone and desktop"]))
+    product_ready = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
+    assert product_ready["data"]["action"]["argv"][3:5] == ["feature", "add"]
+    payload(runner.invoke(app, ["--project-dir", str(project), "feature", "add", "offline", "--label", "Offline mode", "--description", "Edit without internet and sync later"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--id", "writer", "--persona", "Traveling writer"]))
+    monkeypatch.chdir(project)
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "features", "--agent-list", "panel"]))
+    from edsl import Survey
+    survey = Survey.git.load(project / "survey.ep")
+    assert [question.question_name for question in survey.questions] == ["kano_offline_functional", "kano_offline_dysfunctional"]
+    for question in survey.questions:
+        assert "Product: writing app" in question.question_text
+        assert "Description: Collaborative notes across phone and desktop" in question.question_text
+        assert "Feature: Offline mode" in question.question_text
+        assert "Feature description: Edit without internet and sync later" in question.question_text
+
+
+def test_turf_fields_project_context_and_item_labels(tmp_path, monkeypatch):
+    project = tmp_path / "turf"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "turf", "--description", "Channels accepted for delivery updates"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "item", "add", "channels", "email", "sms", "--label", "email=Email delivery updates", "--label", "sms=SMS text delivery updates"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--id", "customer", "--persona", "Subscription customer"]))
+    monkeypatch.chdir(project)
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "reach", "--agent-list", "panel"]))
+    from edsl import Survey
+    survey = Survey.git.load(project / "survey.ep")
+    texts = {question.question_name: question.question_text for question in survey.questions}
+    assert "Study context: Channels accepted for delivery updates" in texts["turf_email"]
+    assert "Option: Email delivery updates" in texts["turf_email"]
+    assert "Option: SMS text delivery updates" in texts["turf_sms"]
+    responses = tmp_path / "turf.csv"
+    responses.write_text("respondent_id,item_id,selected\nr1,email,true\nr1,sms,false\nr2,email,false\nr2,sms,true\n")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-turf", str(responses), "--name", "observed"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "observed"]))
+    saved = payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "reach", "--kind", "turf", "--input", "observed", "--max-items", "1"]))
+    assert saved["data"]["data"]["max_items"] == 1
+    assert all(row["size"] == 1 for row in saved["data"]["data"]["solutions"])

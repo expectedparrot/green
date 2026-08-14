@@ -1013,8 +1013,8 @@ def product_describe(ctx: typer.Context, name: str, description: str = typer.Opt
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx); study_type = store.project()["study_type"]
-        if study_type not in {"gabor-granger", "van-westendorp"}:
-            raise ValidationFailed("Product commands require a pricing study.", {"study_type": study_type})
+        if study_type not in {"gabor-granger", "van-westendorp", "kano"}:
+            raise ValidationFailed("Product commands require a pricing or Kano study.", {"study_type": study_type})
         validate_name(name, "product")
         event = store.append_event("green product describe", "product.described", {"name": name, "description": description, "unit": unit or "USD"})
         finish("green product describe", store.root, {"product": event["payload"], "event": event}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
@@ -3038,15 +3038,15 @@ def report_wtp(
         fail("green report wtp", None, exc, opts.human)
 
 
-def report_payload(store: Store, kind: str, input_name: str, attribute: str | None = None) -> dict:
+def report_payload(store: Store, kind: str, input_name: str, attribute: str | None = None, *, threshold: float = 0.5, max_items: int = 3) -> dict:
     if kind in {"gabor-granger", "van-westendorp", "kano", "turf"}:
         data_event = require_data_event(store, input_name)
         rows = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
         result = {
-            "gabor-granger": lambda: analyze_gabor_granger(rows),
+            "gabor-granger": lambda: analyze_gabor_granger(rows, threshold),
             "van-westendorp": lambda: analyze_van_westendorp(rows),
             "kano": lambda: analyze_kano(rows),
-            "turf": lambda: analyze_turf(rows),
+            "turf": lambda: analyze_turf(rows, max_items),
         }[kind]()
         return {"kind": kind, "input": input_name, "provenance": {"data_ref": {"name": input_name, "hash": data_event["artifact_hash"]}}, **result}
     model_event = require_model_event(store, input_name)
@@ -3213,6 +3213,8 @@ def report_save(
     kind: str = typer.Option(..., "--kind"),
     input_name: str = typer.Option(..., "--input"),
     attribute: str | None = typer.Option(None, "--attribute"),
+    threshold: float = typer.Option(0.5, "--threshold", min=0, max=1),
+    max_items: int = typer.Option(3, "--max-items", min=1),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -3220,7 +3222,7 @@ def report_save(
         validate_name(name, "report")
         if name in store.state()["reports"]:
             raise AlreadyExists("report", name)
-        payload = report_payload(store, kind, input_name, attribute)
+        payload = report_payload(store, kind, input_name, attribute, threshold=threshold, max_items=max_items)
         rel_dir = Path(".green") / "reports" / name
         abs_dir = store.root / rel_dir
         abs_dir.mkdir(parents=True, exist_ok=True)
@@ -3247,7 +3249,7 @@ def report_save(
         event = store.append_event(
             "green report save",
             "report.generated",
-            {"name": name, "kind": kind, "params": {"attribute": attribute}, "input_ref": input_name, "input_hash": meta["input_hash"], "data_ref": meta["data_ref"], "design_ref": meta["design_ref"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
+            {"name": name, "kind": kind, "params": {"attribute": attribute, "threshold": threshold if kind == "gabor-granger" else None, "max_items": max_items if kind == "turf" else None}, "input_ref": input_name, "input_hash": meta["input_hash"], "data_ref": meta["data_ref"], "design_ref": meta["design_ref"], "artifact_hash": artifact_hash, "path": str(rel_dir)},
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)

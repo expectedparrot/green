@@ -1,18 +1,136 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | TURF tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked reach study</p><h1>Maximize portfolio reach with TURF.</h1><p class="lede">Measure item-level preferences and find small combinations that reach the most distinct people.</p>
-<h2>1. Define the candidate set</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> turf
-<span class="program">green</span> item add channels email sms push in_app
-<span class="program">green</span> validate</code></pre><details><summary>Show definition outcome</summary><pre><code>{"valid":true,"items":4}</code></pre></details><p>Stable IDs are used in reach combinations. Labels can change without changing analysis identity.</p>
-<h2>2. Build and inspect questions</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
-<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Subscription customer"</span>
-<span class="program">green</span> field build <span class="option">--job-name</span> reach <span class="option">--agent-list</span> panel
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green TURF portfolio-reach tutorial with explicit options, agents, binary incidence data, set enumeration, and ties."><title>Green | TURF tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head>
+<body><main>
+  <p class="kicker">Green · worked reach study</p>
+  <h1>Choose notification channels for maximum reach.</h1>
+  <p class="lede">This tutorial exposes the full TURF contract: what each option means, who answers, the exact binary questions, the respondent-by-item incidence matrix, every candidate combination, and the tie-breaking rule.</p>
+
+  <h2>1. State what “reach” means</h2>
+  <pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> turf \
+  <span class="option">--description</span> <span class="string">"Channels customers would accept for time-sensitive subscription delivery updates"</span>
+<span class="program">green</span> next</code></pre>
+  <p>A respondent is reached by a portfolio when they select at least one item in it. Here an item is a notification channel, and “selected” means the customer says that channel would appeal to them for these updates.</p>
+
+  <h2>2. Define respondent-facing option labels</h2>
+  <pre class="command"><code><span class="program">green</span> item add channels email sms push in_app \
+  <span class="option">--label</span> <span class="string">email="Email delivery updates"</span> \
+  <span class="option">--label</span> <span class="string">sms="SMS text delivery updates"</span> \
+  <span class="option">--label</span> <span class="string">push="Mobile push notifications"</span> \
+  <span class="option">--label</span> <span class="string">in_app="In-app delivery inbox"</span>
+<span class="program">green</span> item list channels
+<span class="program">green</span> validate</code></pre>
+  <details><summary>Show identity versus display</summary><pre><code>stable item_id  respondent-facing label
+email           Email delivery updates
+sms             SMS text delivery updates
+push            Mobile push notifications
+in_app          In-app delivery inbox</code></pre></details>
+  <p>Stable IDs drive imported rows and portfolio sets. Labels define what respondents see. The project description supplies the common use case, so “email” is never fielded without context.</p>
+
+  <h2>3. Define respondents—there is no implicit panel</h2>
+  <pre class="command"><code><span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--id</span> mobile_first \
+  <span class="option">--persona</span> <span class="string">"Mobile-first customer who keeps push notifications enabled"</span> \
+  <span class="option">--trait</span> <span class="string">primary_device=phone</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> inbox_manager \
+  <span class="option">--persona</span> <span class="string">"Customer who organizes purchases and receipts through email"</span> \
+  <span class="option">--trait</span> <span class="string">email_use=high</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> privacy_cautious \
+  <span class="option">--persona</span> <span class="string">"Privacy-conscious customer who limits lock-screen notifications"</span> \
+  <span class="option">--trait</span> <span class="string">notification_tolerance=low</span>
+<span class="program">green</span> agent add panel <span class="option">--id</span> text_reliant \
+  <span class="option">--persona</span> <span class="string">"Customer who relies on text messages for urgent logistics"</span> \
+  <span class="option">--trait</span> <span class="string">sms_use=high</span>
+<span class="program">green</span> agent-list show panel</code></pre>
+  <p>These four records become four EDSL agents exactly as written. They demonstrate package construction; they do not constitute a representative customer sample.</p>
+
+  <h2>4. Build and inspect the binary Survey</h2>
+  <pre class="command"><code><span class="program">green</span> field build <span class="option">--job-name</span> reach <span class="option">--agent-list</span> panel
 <span class="program">ep</span> inspect jobs.ep
-<span class="program">green</span> plan field <span class="option">--job-name</span> reach</code></pre><details><summary>Show question structure</summary><pre><code>Would you choose or use email?  Yes / No
-Would you choose or use sms?    Yes / No
-…</code></pre></details><p>TURF needs binary item incidence by respondent. Imported observed preferences use exactly the same long-row contract.</p>
-<h2>3. Find incremental reach</h2><pre class="command"><code><span class="program">green</span> data import-turf examples/turf/responses.csv <span class="option">--name</span> channel_use
+<span class="program">ep</span> inspect agent_list.ep
+<span class="program">ep</span> surveys questions survey.ep</code></pre>
+  <details open><summary>Show actual question structure</summary><pre><code>turf_email · multiple_choice
+  Study context: Channels customers would accept for time-sensitive
+                 subscription delivery updates
+
+  Option: Email delivery updates
+
+  Would this option appeal to you?
+  Options: Yes, No
+
+turf_in_app … Option: In-app delivery inbox
+turf_push   … Option: Mobile push notifications
+turf_sms    … Option: SMS text delivery updates</code></pre></details>
+  <p><code>question-map.json</code> maps each question back to its item ID. Four options create four calls per model respondent.</p>
+
+  <h2>5. Review, then choose administration</h2>
+  <pre class="command"><code><span class="program">ep</span> jobs cost jobs.ep <span class="option">--model</span> gpt-5.4-mini
+<span class="program">green</span> plan field <span class="option">--job-name</span> reach</code></pre>
+  <details><summary>Show fielding arithmetic</summary><pre><code>4 agents × 4 binary questions = 16 external model calls
+requires approval: true
+expected output: results.ep</code></pre></details>
+  <pre class="command"><code><span class="comment"># Model path—only after explicit approval</span>
+<span class="program">ep</span> run jobs.ep <span class="option">--model</span> gpt-5.4-mini <span class="option">--output</span> results.ep
+
+<span class="comment"># Human path</span>
+<span class="program">ep</span> humanize preview <span class="option">--survey</span> survey.ep
+<span class="program">ep</span> humanize create <span class="option">--survey</span> survey.ep \
+  <span class="option">--schema</span> humanize-schema.json <span class="option">--name</span> <span class="string">"Delivery update channels"</span></code></pre>
+
+  <h2>6. Normalize to respondent-item incidence</h2>
+  <pre class="command"><code><span class="program">green</span> data import-edsl results.ep \
+  <span class="option">--job-name</span> reach <span class="option">--name</span> field_run_1
+<span class="program">green</span> data quality field_run_1</code></pre>
+  <details><summary>Show normalized rows</summary><pre><code>respondent_id,item_id,selected
+mobile_first,email,true
+mobile_first,sms,false
+mobile_first,push,true
+mobile_first,in_app,false</code></pre></details>
+  <p>One row is one respondent-item decision. TURF does not use how many selected items a person has as reach; it uses whether a portfolio contains at least one of them.</p>
+
+  <h2>7. Reproduce the checked-in fixture</h2>
+  <pre class="command"><code><span class="program">green</span> data import-turf examples/turf/responses.csv <span class="option">--name</span> channel_use
 <span class="program">green</span> data quality channel_use
-<span class="program">green</span> report turf channel_use <span class="option">--max-items</span> 2
-<span class="program">green</span> report save <span class="option">--name</span> channel_portfolio <span class="option">--kind</span> turf <span class="option">--input</span> channel_use</code></pre><details><summary>Show the real example outcome</summary><pre><code>best two-item set  email + in_app
+<span class="program">green</span> report turf channel_use <span class="option">--max-items</span> 2</code></pre>
+  <details><summary>Show the binary incidence matrix</summary><pre><code>respondent  email  sms  push  in_app
+r1           1     0     1      0
+r2           1     1     0      0
+r3           0     1     1      0
+r4           0     0     1      1
+r5           1     0     0      1
+r6           0     1     0      1</code></pre></details>
+  <p>The six-respondent fixture reproduces analysis locally. It is not output from the four illustrative agents and is not a population estimate.</p>
+
+  <h2>8. See the set calculation</h2>
+  <pre><code>Reached(S) = union of respondents selecting any item in set S
+Reach rate = |Reached(S)| / number of respondents</code></pre>
+  <details open><summary>Show all one- and two-item outcomes</summary><pre><code>portfolio       reached  reach rate
+email              3       50.0%
+sms                3       50.0%
+push               3       50.0%
+in_app             3       50.0%
+
+email + in_app     5       83.3%
+email + push       5       83.3%
+email + sms        5       83.3%
+in_app + push      5       83.3%
+in_app + sms       5       83.3%
+push + sms         5       83.3%</code></pre></details>
+  <p>Every pair ties in this deliberately symmetric fixture. Green sorts by reach, then smaller set size, then item IDs; therefore <code>email + in_app</code> is the deterministic first row, not a uniquely superior portfolio. The other ties remain in <code>solutions</code>.</p>
+
+  <h2>9. Understand the search boundary</h2>
+  <p><code>--max-items 2</code> enumerates every nonempty combination of size one or two. With four items that is 4 + 6 = 10 portfolios. Larger candidate sets grow combinatorially, and Green currently returns the first 25 sorted solutions in the report payload.</p>
+  <pre><code>number of evaluated sets through size k
+= C(n,1) + C(n,2) + … + C(n,k)</code></pre>
+
+  <h2>10. Save the decision artifact</h2>
+  <pre class="command"><code><span class="program">green</span> report save <span class="option">--name</span> channel_portfolio \
+  <span class="option">--kind</span> turf <span class="option">--input</span> channel_use <span class="option">--max-items</span> 2
+<span class="program">green</span> report list
+<span class="program">green</span> validate <span class="option">--require-report</span> turf</code></pre>
+  <details><summary>Show saved interpretation</summary><pre><code>best returned set  email + in_app
 people reached     5 of 6
 reach rate         83.3%
-best single item   3 of 6 (50.0%)</code></pre></details><p>Green enumerates feasible combinations up to the requested size and sorts by reach, then parsimony. Ties remain visible in the saved decision data.</p><footer>Green · <a href="kano.html">Kano</a> · <a href="gabor-granger.html">Gabor-Granger</a></footer></main><script src="assets/tutorial.js"></script></body></html>
+equally reaching two-item alternatives  5</code></pre></details>
+  <p>The saved JSON retains all returned solutions and provenance. A deployment decision should also consider channel cost, fatigue, deliverability, and legal constraints; unweighted TURF optimizes reach alone.</p>
+  <footer>Green · <a href="kano.html">Kano</a> · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="van-westendorp.html">Van Westendorp</a></footer>
+</main><script src="assets/tutorial.js"></script></body></html>

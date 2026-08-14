@@ -31,9 +31,35 @@
   <span class="option">--label</span> <span class="string">human_interviews="Built-in human interviews"</span> \
   <span class="option">--label</span> <span class="string">synthetic_panels="Higher-quality synthetic panels"</span></code></pre>
   <details><summary>Show item summary</summary><pre><code>{"status":"ok","data":{"item_list":"priorities","n_items":8}}</code></pre></details>
-  <p>The study used six personas spanning enterprise operations, startup product, academic research, insights leadership, data engineering, and independent research. Green stored them in the <code>panel</code> AgentList.</p>
+  <h2>3. Define the six respondents explicitly</h2>
+  <p>Green does not generate a panel from the study description. These are the exact six agent records used in the captured run:</p>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent-list create panel
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r001 \
+  <span class="option">--persona</span> <span class="string">"Enterprise research operations lead prioritizing governance, privacy, integrations, and reproducibility"</span> \
+  <span class="option">--trait</span> <span class="string">segment=enterprise_ops</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r002 \
+  <span class="option">--persona</span> <span class="string">"Startup product manager prioritizing speed, easy setup, and affordable experimentation"</span> \
+  <span class="option">--trait</span> <span class="string">segment=startup_pm</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r003 \
+  <span class="option">--persona</span> <span class="string">"Academic social scientist prioritizing methodological transparency, exports, and respondent quality"</span> \
+  <span class="option">--trait</span> <span class="string">segment=academic</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r004 \
+  <span class="option">--persona</span> <span class="string">"Consumer insights director balancing human interviews, fast synthesis, and executive-ready reporting"</span> \
+  <span class="option">--trait</span> <span class="string">segment=insights_director</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r005 \
+  <span class="option">--persona</span> <span class="string">"Data engineer prioritizing APIs, integrations, privacy controls, and structured exports"</span> \
+  <span class="option">--trait</span> <span class="string">segment=data_engineering</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent add panel <span class="option">--id</span> r006 \
+  <span class="option">--persona</span> <span class="string">"Independent researcher prioritizing low price, simple setup, and access to synthetic respondents"</span> \
+  <span class="option">--trait</span> <span class="string">segment=independent</span>
+<span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap agent-list show panel</code></pre>
+  <details><summary>Show panel contract</summary><pre><code>agent_count: 6
+stable IDs: r001 … r006
+trait key: segment
+persona source: explicit --persona text above</code></pre></details>
+  <p>The panel deliberately spans six viewpoints to exercise the workflow. It is not a random or representative customer sample.</p>
 
-  <h2>3. Generate and inspect the design</h2>
+  <h2>4. Generate and inspect the design</h2>
   <p>Each respondent sees ten sets of four items. Two versions broaden pair coverage without changing the task burden for an individual respondent.</p>
   <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap design generate \
   <span class="option">--name</span> main <span class="option">--method</span> balanced <span class="option">--tasks-per-respondent</span> 10 \
@@ -45,10 +71,9 @@
     "exposure_range": [10, 10],
     "pair_frequency_range": [3, 5]
   }
-}</code></pre></details>
   <p>Every item appears exactly ten times across the design. Each pair appears together three to five times. The saved seed makes the 80 design rows reproducible.</p>
 
-  <h2>4. Build native EDSL packages</h2>
+  <h2>5. Build native EDSL packages</h2>
   <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap field build \
   <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--agent-list</span> panel \
   <span class="option">--output-dir</span> examples/maxdiff-roadmap</code></pre>
@@ -70,8 +95,10 @@ Which different item is worst?
 Do not select the item you chose as best.</code></pre>
   <p>The reference makes EDSL administer the best question first and puts its answer into the follow-up prompt.</p>
 
-  <h2>5. Inspect cost before execution</h2>
+  <h2>6. Inspect agents, questions, and cost before execution</h2>
   <pre class="command"><code><span class="program">ep</span> inspect examples/maxdiff-roadmap/jobs.ep
+<span class="program">ep</span> inspect examples/maxdiff-roadmap/agent_list.ep
+<span class="program">ep</span> surveys questions examples/maxdiff-roadmap/survey.ep
 <span class="program">ep</span> jobs cost examples/maxdiff-roadmap/jobs.ep <span class="option">--model</span> gpt-5.4-mini
 <span class="program">green</span> plan field <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped</code></pre>
   <details><summary>Show the reviewed plan</summary><pre><code>{
@@ -92,7 +119,7 @@ Do not select the item you chose as best.</code></pre>
   "results_uuid": "20401842-a04d-4f6e-833f-ad4825a1d63d"
 }</code></pre></details>
 
-  <h2>6. Administer the same survey to humans</h2>
+  <h2>7. Administer the same survey to humans</h2>
   <p>Humanize renders the saved Survey as a respondent-facing web study. Preview mode does not save answers; the created survey has a durable UUID and respondent URL.</p>
   <pre class="command"><code><span class="program">ep</span> humanize preview \
   <span class="option">--survey</span> examples/maxdiff-roadmap/survey.ep \
@@ -119,7 +146,7 @@ Do not select the item you chose as best.</code></pre>
   <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> human_field_run</code></pre>
   <p>No human responses were fabricated for this tutorial; the screenshot uses <code>?save_response=false</code>.</p>
 
-  <h2>7. Import model responses and inspect quality</h2>
+  <h2>8. Import model responses and inspect quality</h2>
   <pre class="command"><code><span class="program">green</span> data import-edsl examples/maxdiff-roadmap/results.ep \
   <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> corrected_field_run
 <span class="program">green</span> data quality corrected_field_run
@@ -136,7 +163,7 @@ Do not select the item you chose as best.</code></pre>
 }</code></pre></details>
   <p>All 120 respondent-tasks contain exactly one best item, exactly one worst item, and distinct selections. No task-level override or exclusion policy is needed.</p>
 
-  <h2>8. Estimate the pooled model</h2>
+  <h2>9. Estimate the pooled model</h2>
   <pre class="command"><code><span class="program">green</span> plan estimate <span class="option">--data</span> corrected_field_run <span class="option">--method</span> mnl \
   <span class="option">--name</span> roadmap_maxdiff
 <span class="program">green</span> estimate mnl <span class="option">--data</span> corrected_field_run <span class="option">--name</span> roadmap_maxdiff</code></pre>
@@ -151,7 +178,7 @@ Do not select the item you chose as best.</code></pre>
 }</code></pre></details>
   <p>Green converts each best–worst answer into five implied pairwise wins and fits pooled, zero-centered Bradley–Terry utilities. Standard errors come from the optimizer’s covariance estimate.</p>
 
-  <h2>9. Read the ranking</h2>
+  <h2>10. Read the ranking</h2>
   <pre class="command"><code><span class="program">green</span> report maxdiff roadmap_maxdiff</code></pre>
   <details><summary>Show captured ranking</summary><pre><code>rank  item                              utility    SE
 1     Stronger privacy controls          0.710   0.154

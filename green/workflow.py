@@ -18,7 +18,7 @@ def infer_phase(store: Store | None) -> str:
     empty = {
         "gabor-granger": not state.get("product") or len(state.get("price_points", [])) < 2,
         "van-westendorp": not state.get("product"),
-        "kano": not state.get("features"),
+        "kano": not state.get("product") or not state.get("features"),
         "turf": not state.get("item_lists"),
     }.get(study_type, False)
     if (is_maxdiff and not state.get("item_lists")) or (special and empty) or (not is_maxdiff and not special and not state["dimensions"]):
@@ -221,7 +221,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         definitions = {
             "gabor-granger": "green price-point add 10 20 30 40" if state.get("product") else "green product describe product --description 'Product being priced'",
             "van-westendorp": "green product describe product --description 'Product being priced'",
-            "kano": "green feature add feature_a --label 'Feature A'",
+            "kano": "green feature add feature_a --label 'Feature A' --description 'What the feature does'" if state.get("product") else "green product describe product --description 'Product whose features respondents will evaluate'",
             "turf": "green item add items item_a item_b item_c",
         }
         steps["definition-empty"] = [_step("Define study inputs", definitions[study_type], "Provide the product, price points, features, or reach items required by this method.", kind="user_input")]

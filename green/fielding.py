@@ -63,15 +63,20 @@ def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[d
         options = ["Like", "Expect", "Neutral", "Tolerate", "Dislike"]
         for feature_id, feature in sorted(state.get("features", {}).items()):
             feature_label = feature.get("label") or feature_id
+            feature_description = str(feature.get("description") or "").strip()
+            feature_prompt = f"Feature: {feature_label}" + (f"\nFeature description: {feature_description}" if feature_description else "")
             for direction, text in (("functional", f"If {label} had {feature_label}, how would you feel?"), ("dysfunctional", f"If {label} did not have {feature_label}, how would you feel?")):
                 name = f"kano_{feature_id}_{direction}"
-                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{product_prompt}\n\n{text}", question_options=options))
+                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{product_prompt}\n\n{feature_prompt}\n\n{text}", question_options=options))
                 question_map[name] = {"kind": study_type, "feature_id": feature_id, "direction": direction}
     elif study_type == "turf":
+        study_context = str((state.get("project") or {}).get("description") or "").strip()
         for list_items in state.get("item_lists", {}).values():
             for item_id, item in sorted(list_items.items()):
                 name = f"turf_{item_id}"
-                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"Would you choose or use {item.get('label') or item_id}?", question_options=["Yes", "No"]))
+                item_label = item.get("label") or item_id
+                context = f"Study context: {study_context}\n\n" if study_context else ""
+                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{context}Option: {item_label}\n\nWould this option appeal to you?", question_options=["Yes", "No"]))
                 question_map[name] = {"kind": study_type, "item_id": item_id}
     else:
         raise FieldingError(f"Unsupported study type: {study_type}")

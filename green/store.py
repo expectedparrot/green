@@ -442,7 +442,12 @@ class Store:
         if self.project()["study_type"] == "van-westendorp":
             return [] if self.state().get("product") else [{"code": "PRODUCT_MISSING", "message": "Describe the product."}]
         if self.project()["study_type"] == "kano":
-            return [] if self.state().get("features") else [{"code": "FEATURES_MISSING", "message": "Add at least one feature."}]
+            state = self.state(); issues = []
+            if not state.get("product"):
+                issues.append({"code": "PRODUCT_MISSING", "message": "Describe the product whose features respondents will evaluate."})
+            if not state.get("features"):
+                issues.append({"code": "FEATURES_MISSING", "message": "Add at least one feature."})
+            return issues
         if self.project()["study_type"] == "turf":
             items = self.state().get("item_lists", {})
             return [] if sum(len(values) for values in items.values()) >= 2 else [{"code": "TURF_TOO_FEW_ITEMS", "message": "TURF requires at least two items."}]
