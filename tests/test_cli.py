@@ -5,6 +5,7 @@ import py_compile
 import subprocess
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from green.analysis import simulate_market
@@ -1229,3 +1230,58 @@ def test_plan_field_returns_runtime_range(tmp_path):
     runtime = plan["data"]["plan"]["estimates"]["runtime_seconds"]
     assert "lower" in runtime and "upper" in runtime
     assert runtime["lower"] < runtime["upper"]
+
+
+def test_maxdiff_native_ep_vertical_slice(tmp_path):
+    project = tmp_path / "maxdiff"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "maxdiff", "--description", "roadmap priorities"]))
+    added = payload(runner.invoke(app, ["--project-dir", str(project), "item", "add", "priorities", "speed", "security", "ease", "support", "price", "--label", "speed=Fast performance", "--label", "ease=Ease of use"]))
+    assert len(added["data"]["items"]) == 5
+    assert payload(runner.invoke(app, ["--project-dir", str(project), "validate"]))["data"]["valid"] is True
+
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "balanced", "--tasks-per-respondent", "8", "--alternatives", "4", "--versions", "2", "--seed", "42"]))
+    balance = generated["data"]["identifiability"]["balance"]
+    assert balance["valid"] is True
+    assert balance["exposure_range"][1] - balance["exposure_range"][0] <= 1
+    assert generated["data"]["design"]["schema"] == "maxdiff-design-v1"
+
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    assert built["data"]["manifest"]["handoff"]["protocol"] == "green-edsl-handoff-v2"
+    from edsl import Jobs, Survey
+    survey = Survey.git.load(project / "green_jobs/main/survey.ep")
+    assert len(survey.questions) == 32
+    assert "{{ best_v1_t1.answer }}" in survey.questions[1].question_text
+    assert isinstance(Jobs.git.load(project / "green_jobs/main/jobs.ep"), Jobs)
+
+    mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
+    answers = {}
+    for task in mapping.values():
+        answers[task["best_question"]] = task["options"][0]["label"]
+        answers[task["worst_question"]] = task["options"][-1]["label"]
+    write_results_ep(project / "green_jobs/main/results.ep", {"r001": answers, "r002": answers})
+    imported = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", "green_jobs/main/results.ep", "--design", "main", "--job-name", "main", "--name", "field_run"]))
+    assert imported["data"]["data"]["source_format"] == "results.ep"
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field_run"]))
+    assert quality["data"]["valid"] is True
+    assert quality["data"]["n_choice_rows"] == 64
+
+    estimated = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_run", "--name", "maxdiff_mnl"]))
+    assert estimated["data"]["model"]["method"] == "maxdiff-paired-mnl"
+    assert estimated["data"]["diagnostics"]["converged"] is True
+    report = payload(runner.invoke(app, ["--project-dir", str(project), "report", "maxdiff", "maxdiff_mnl"]))
+    assert [row["rank"] for row in report["data"]["ranking"]] == [1, 2, 3, 4, 5]
+    assert all(row["standard_error"] >= 0 for row in report["data"]["ranking"])
+    assert all("count_score" in row for row in report["data"]["ranking"])
+    assert sum(row["preference_share"] for row in report["data"]["ranking"]) == pytest.approx(1.0)
+    assert all(row["best_minus_worst"] == row["best"] - row["worst"] for row in report["data"]["ranking"])
+
+    answers[mapping["maxdiff_v1_t1"]["worst_question"]] = mapping["maxdiff_v1_t1"]["options"][0]["label"]
+    write_results_ep(project / "green_jobs/main/results-invalid.ep", {"r001": answers, "r002": answers})
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", "green_jobs/main/results-invalid.ep", "--design", "main", "--job-name", "main", "--name", "field_invalid"]))
+    invalid = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field_invalid"]))
+    assert invalid["data"]["valid"] is False
+    planned = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "estimate", "--data", "field_invalid", "--method", "mnl", "--name", "maxdiff_drop_plan", "--missing-choice-policy", "drop-task"]))
+    assert planned["data"]["plan"]["inputs"]["missing_choice_policy"] == "drop-task"
+    dropped = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_invalid", "--name", "maxdiff_drop", "--missing-choice-policy", "drop-task"]))
+    assert dropped["data"]["diagnostics"]["coverage"]["tasks_excluded"] == 2
+    assert payload(runner.invoke(app, ["--project-dir", str(project), "next"]))["data"]["phase"] == "verification-ready"

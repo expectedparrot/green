@@ -222,6 +222,7 @@ class Store:
         state: dict[str, Any] = {
             "project": project,
             "dimensions": {},
+            "item_lists": {},
             "option_none": False,
             "prohibitions": {},
             "constraints": {},
@@ -274,6 +275,11 @@ class Store:
         if typ == "dimension.added":
             name = payload["name"]
             state["dimensions"][name] = {**payload, "levels": []}
+        elif typ == "item.added":
+            item_list = state["item_lists"].setdefault(payload["list"], {})
+            item_list[payload["item"]] = {"id": payload["item"], "label": payload.get("label") or payload["item"], "attributes": payload.get("attributes") or {}}
+        elif typ == "item.removed":
+            state["item_lists"].get(payload["list"], {}).pop(payload["item"], None)
         elif typ == "dimension.removed":
             state["dimensions"].pop(payload["name"], None)
         elif typ == "dimension.ordered.set":
@@ -397,8 +403,23 @@ class Store:
                 issues.append({"code": "TOO_FEW_LEVELS", "message": f"Dimension '{name}' needs at least two levels."})
         return issues
 
+    def validate_definition(self) -> list[dict]:
+        if self.project()["study_type"] == "generic-conjoint":
+            return self.validate_generic_conjoint_definition()
+        if self.project()["study_type"] == "maxdiff":
+            state = self.state()
+            items = state.get("item_lists", {})
+            total = sum(len(values) for values in items.values())
+            issues = []
+            if len(items) != 1:
+                issues.append({"code": "MAXDIFF_ITEM_LIST_COUNT", "message": "MaxDiff requires exactly one item list."})
+            if total < 4:
+                issues.append({"code": "MAXDIFF_TOO_FEW_ITEMS", "message": "MaxDiff requires at least four items."})
+            return issues
+        return [{"code": "UNIMPLEMENTED_STUDY_TYPE", "message": f"Study type `{self.project()['study_type']}` is not implemented."}]
+
     def ensure_definition_ready(self) -> None:
-        issues = self.validate_generic_conjoint_definition()
+        issues = self.validate_definition()
         if issues:
             raise ValidationFailed(
                 "Study definition is incomplete.",

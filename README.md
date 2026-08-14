@@ -6,13 +6,15 @@
 </p>
 
 `green` is an agent-first CLI for conjoint analysis and discrete-choice
-experiments. The agent and user define attributes (e.g. brand, price,
+experiments, including MaxDiff best/worst studies. The agent and user define attributes (e.g. brand, price,
 RAM) and their levels together; `green` builds a choice-task design,
-generates EDSL fielding code that runs the study, imports results back,
+builds native EDSL fielding packages, imports Results back,
 fits MNL / hierarchical Bayes / latent-class models, and produces
 part-worths, willingness-to-pay, market-share simulations, and
 sensitivity / grid optimization. Project state lives under `.green/`
-as an event log; CLI output is JSON envelopes by default.
+as an event log; CLI output is JSON envelopes by default. MaxDiff supports
+item definition, balanced sets, native `.ep` fielding and Results ingestion,
+pooled paired-MNL utilities, and ranked-item reports.
 
 Every generated design is checked for within-task attribute variation and
 conditional design-matrix rank. Green blocks fielding and estimation when
@@ -20,6 +22,8 @@ requested effects are unidentified, so an aliased coefficient cannot silently
 surface as apparent zero preference.
 
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
+
+**[Open the worked MaxDiff tutorial](https://expectedparrot.github.io/green/maxdiff.html)**
 
 The agent's role is to act as the analyst working the conjoint problem
 *with* the user — not to demand fully-formed inputs. Most users come in

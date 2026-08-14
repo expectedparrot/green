@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A reproducible Green MaxDiff study using native EDSL Jobs and real model responses."><title>Green | Worked MaxDiff tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head>
+<body><main>
+  <p class="kicker">Green · worked MaxDiff study</p>
+  <h1>Rank roadmap priorities with best–worst choices.</h1>
+  <p class="lede">This tutorial follows one complete run: eight product priorities, a balanced MaxDiff design, six EDSL agents, human and model fielding routes, and a pooled Bradley–Terry estimate.</p>
+  <p>The commands and outputs below were captured from the study in <code>examples/maxdiff-roadmap</code>. The small synthetic panel demonstrates the workflow; it is not evidence about a real customer population.</p>
+
+  <h2>1. Initialize a MaxDiff study</h2>
+  <p><code>--type maxdiff</code> changes Green’s definition and analysis vocabulary from attributes and profiles to items and best–worst tasks.</p>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap init <span class="option">--type</span> maxdiff \
+  <span class="option">--description</span> <span class="string">"Priorities for an AI research and survey platform"</span></code></pre>
+  <details><summary>Show captured output</summary><pre><code>{
+  "status": "ok",
+  "data": {"project": {"study_type": "maxdiff"}},
+  "next_steps": [{"command": "green item add ..."}]
+}</code></pre></details>
+  <p>Every Green command emits one versioned JSON envelope. The useful fields for an agent are <code>data</code>, <code>artifacts</code>, <code>warnings</code>, <code>errors</code>, and <code>next_steps</code>.</p>
+
+  <h2>2. Add the alternatives to compare</h2>
+  <p>Item IDs are durable analysis keys. Labels are the text respondents see.</p>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap item add priorities \
+  faster_analysis stronger_privacy better_integrations lower_price \
+  easier_setup richer_exports human_interviews synthetic_panels \
+  <span class="option">--label</span> <span class="string">faster_analysis="Faster analysis turnaround"</span> \
+  <span class="option">--label</span> <span class="string">stronger_privacy="Stronger privacy controls"</span> \
+  <span class="option">--label</span> <span class="string">better_integrations="More data integrations"</span> \
+  <span class="option">--label</span> <span class="string">lower_price="Lower subscription price"</span> \
+  <span class="option">--label</span> <span class="string">easier_setup="Easier study setup"</span> \
+  <span class="option">--label</span> <span class="string">richer_exports="Richer reports and exports"</span> \
+  <span class="option">--label</span> <span class="string">human_interviews="Built-in human interviews"</span> \
+  <span class="option">--label</span> <span class="string">synthetic_panels="Higher-quality synthetic panels"</span></code></pre>
+  <details><summary>Show item summary</summary><pre><code>{"status":"ok","data":{"item_list":"priorities","n_items":8}}</code></pre></details>
+  <p>The study used six personas spanning enterprise operations, startup product, academic research, insights leadership, data engineering, and independent research. Green stored them in the <code>panel</code> AgentList.</p>
+
+  <h2>3. Generate and inspect the design</h2>
+  <p>Each respondent sees ten sets of four items. Two versions broaden pair coverage without changing the task burden for an individual respondent.</p>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap design generate \
+  <span class="option">--name</span> main <span class="option">--method</span> balanced <span class="option">--tasks-per-respondent</span> 10 \
+  <span class="option">--alternatives</span> 4 <span class="option">--versions</span> 2 <span class="option">--seed</span> 2026</code></pre>
+  <details><summary>Show balance diagnostics</summary><pre><code>{
+  "schema": "maxdiff-design-v1",
+  "balance": {
+    "valid": true,
+    "exposure_range": [10, 10],
+    "pair_frequency_range": [3, 5]
+  }
+}</code></pre></details>
+  <p>Every item appears exactly ten times across the design. Each pair appears together three to five times. The saved seed makes the 80 design rows reproducible.</p>
+
+  <h2>4. Build native EDSL packages</h2>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap field build \
+  <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--agent-list</span> panel</code></pre>
+  <details><summary>Show generated artifacts</summary><pre><code>{
+  "status": "ok",
+  "artifacts": {
+    "survey": "green_jobs/roadmap_piped/survey.ep",
+    "agent_list": "green_jobs/roadmap_piped/agent_list.ep",
+    "jobs": "green_jobs/roadmap_piped/jobs.ep",
+    "mapping": "green_jobs/roadmap_piped/question-map.json"
+  }
+}</code></pre></details>
+  <p>The files are native, git-backed EDSL objects rather than generated Python. Green also writes the mapping used to normalize EDSL answers back into item-level response rows.</p>
+  <p>The worst question pipes in the answer to the best question:</p>
+  <pre><code>Which item is best?
+
+You selected {{ best_v1_t1.answer }} as best.
+Which different item is worst?
+Do not select the item you chose as best.</code></pre>
+  <p>The reference makes EDSL administer the best question first and puts its answer into the follow-up prompt.</p>
+
+  <h2>5. Inspect cost before execution</h2>
+  <pre class="command"><code><span class="program">ep</span> inspect green_jobs/roadmap_piped/jobs.ep
+<span class="program">ep</span> jobs cost green_jobs/roadmap_piped/jobs.ep <span class="option">--model</span> gpt-5.4-mini
+<span class="program">green</span> plan field <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped</code></pre>
+  <details><summary>Show the reviewed plan</summary><pre><code>{
+  "respondents": 6,
+  "respondent_tasks": 120,
+  "questions_per_task": 2,
+  "response_rows": 480,
+  "external_model_calls": 240,
+  "estimated_cost_usd": 0.186,
+  "requires_user_approval": true
+}</code></pre></details>
+  <div class="note"><strong>Execution boundary.</strong> Building, inspecting, and pricing the package are local or read-only actions. The following <code>ep run</code> was executed only after the user reviewed and approved the plan.</div>
+  <pre class="command"><code><span class="program">ep</span> run green_jobs/roadmap_piped/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
+  <span class="option">--output</span> green_jobs/roadmap_piped/results.ep</code></pre>
+  <details><summary>Show execution outcome</summary><pre><code>{
+  "completed": 6,
+  "failed": 0,
+  "results_uuid": "20401842-a04d-4f6e-833f-ad4825a1d63d"
+}</code></pre></details>
+
+  <h2>6. Administer the same survey to humans</h2>
+  <p>Humanize renders the saved Survey as a respondent-facing web study. Preview mode does not save answers; the created survey has a durable UUID and respondent URL.</p>
+  <pre class="command"><code><span class="program">ep</span> humanize preview \
+  <span class="option">--survey</span> green_jobs/roadmap_piped/survey.ep \
+  <span class="option">--schema</span> green_jobs/roadmap_piped/humanize-schema.json
+
+<span class="program">ep</span> humanize create \
+  <span class="option">--jobs</span> green_jobs/roadmap_piped/jobs.ep \
+  <span class="option">--schema</span> green_jobs/roadmap_piped/humanize-schema.json \
+  <span class="option">--name</span> <span class="string">"Green MaxDiff roadmap tutorial"</span>
+
+<span class="program">green</span> field register roadmap_piped \
+  <span class="option">--human-survey</span> a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd</code></pre>
+  <details><summary>Show Humanize creation output</summary><pre><code>{
+  "name": "Green MaxDiff roadmap tutorial",
+  "uuid": "a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd",
+  "respondent_url": "https://www.expectedparrot.com/respond/human-surveys/a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd",
+  "n_responses": 0
+}</code></pre></details>
+  <figure><img src="assets/maxdiff-humanize.png" alt="Humanize preview showing the first MaxDiff best-choice question with four roadmap priorities"><figcaption>The live respondent preview. The next screen pipes the selected best item into the worst-choice question and instructs the respondent to choose a different item.</figcaption></figure>
+  <p>After human fielding, fetch a typed Results package and import it through the same Green contract used for model responses:</p>
+  <pre class="command"><code><span class="program">ep</span> humanize responses a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd \
+  <span class="option">--output</span> green_jobs/roadmap_piped/human-results.ep
+<span class="program">green</span> data import-edsl green_jobs/roadmap_piped/human-results.ep \
+  <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> human_field_run</code></pre>
+  <p>No human responses were fabricated for this tutorial; the screenshot uses <code>?save_response=false</code>.</p>
+
+  <h2>7. Import model responses and inspect quality</h2>
+  <pre class="command"><code><span class="program">green</span> data import-edsl green_jobs/roadmap_piped/results.ep \
+  <span class="option">--design</span> main <span class="option">--job-name</span> roadmap_piped <span class="option">--name</span> corrected_field_run
+<span class="program">green</span> data quality corrected_field_run
+<span class="program">green</span> next</code></pre>
+  <details><summary>Show quality outcome</summary><pre><code>{
+  "phase": "data-invalid",
+  "counts": {
+    "respondents": 6,
+    "tasks_observed": 120,
+    "tasks_complete": 120,
+    "tasks_invalid": 0,
+    "rows": 480
+  }
+}</code></pre></details>
+  <p>All 120 respondent-tasks contain exactly one best item, exactly one worst item, and distinct selections. No task-level override or exclusion policy is needed.</p>
+
+  <h2>8. Estimate the pooled model</h2>
+  <pre class="command"><code><span class="program">green</span> plan estimate <span class="option">--data</span> corrected_field_run <span class="option">--method</span> mnl \
+  <span class="option">--name</span> roadmap_maxdiff
+<span class="program">green</span> estimate mnl <span class="option">--data</span> corrected_field_run <span class="option">--name</span> roadmap_maxdiff</code></pre>
+  <details><summary>Show model diagnostics</summary><pre><code>{
+  "method": "maxdiff-paired-mnl",
+  "n_response_rows": 468,
+  "n_tasks": 120,
+  "n_comparisons": 600,
+  "log_likelihood": -355.9876,
+  "converged": true,
+  "coverage": {"tasks_used":120,"tasks_excluded":0,"quality_valid_before_fit":true}
+}</code></pre></details>
+  <p>Green converts each best–worst answer into five implied pairwise wins and fits pooled, zero-centered Bradley–Terry utilities. Standard errors come from the optimizer’s covariance estimate.</p>
+
+  <h2>9. Read the ranking</h2>
+  <pre class="command"><code><span class="program">green</span> report maxdiff roadmap_maxdiff</code></pre>
+  <details><summary>Show captured ranking</summary><pre><code>rank  item                              utility    SE
+1     Stronger privacy controls          0.710   0.154
+2     Easier study setup                  0.493   0.161
+3     Richer reports and exports          0.447   0.157
+4     Faster analysis turnaround          0.427   0.159
+5     More data integrations              0.157   0.157
+6     Lower subscription price           -0.370   0.150
+7     Higher-quality synthetic panels    -0.696   0.155
+8     Built-in human interviews          -1.169   0.166</code></pre></details>
+  <figure>
+    <svg class="utility-plot" viewBox="0 0 800 455" role="img" aria-labelledby="utility-title utility-desc">
+      <title id="utility-title">MaxDiff utilities with 95 percent confidence intervals</title><desc id="utility-desc">Stronger privacy controls has the highest estimated utility. Easier setup, richer exports, and faster analysis form a close middle-high group. Human interviews has the lowest utility.</desc>
+      <text x="260" y="28" font-size="13" font-weight="700">Zero-centered utility · dot = estimate · line = 95% CI</text>
+      <line class="axis" x1="260" y1="420" x2="750" y2="420"/><line class="zero" x1="550" y1="42" x2="550" y2="420"/>
+      <text x="260" y="442" font-size="11" text-anchor="middle">−1.6</text><text x="369" y="442" font-size="11" text-anchor="middle">−1.0</text><text x="460" y="442" font-size="11" text-anchor="middle">−0.5</text><text x="550" y="442" font-size="11" text-anchor="middle">0</text><text x="641" y="442" font-size="11" text-anchor="middle">0.5</text><text x="732" y="442" font-size="11" text-anchor="middle">1.0</text>
+      <g><text x="245" y="73" font-size="13" text-anchor="end">Stronger privacy controls</text><line class="ci" x1="624" y1="68" x2="734" y2="68"/><line class="cap" x1="624" y1="62" x2="624" y2="74"/><line class="cap" x1="734" y1="62" x2="734" y2="74"/><circle class="point" cx="679" cy="68" r="5"/></g>
+      <g><text x="245" y="116" font-size="13" text-anchor="end">Easier study setup</text><line class="ci" x1="582" y1="111" x2="697" y2="111"/><line class="cap" x1="582" y1="105" x2="582" y2="117"/><line class="cap" x1="697" y1="105" x2="697" y2="117"/><circle class="point" cx="640" cy="111" r="5"/></g>
+      <g><text x="245" y="159" font-size="13" text-anchor="end">Richer reports and exports</text><line class="ci" x1="576" y1="154" x2="687" y2="154"/><line class="cap" x1="576" y1="148" x2="576" y2="160"/><line class="cap" x1="687" y1="148" x2="687" y2="160"/><circle class="point" cx="632" cy="154" r="5"/></g>
+      <g><text x="245" y="202" font-size="13" text-anchor="end">Faster analysis turnaround</text><line class="ci" x1="571" y1="197" x2="684" y2="197"/><line class="cap" x1="571" y1="191" x2="571" y2="203"/><line class="cap" x1="684" y1="191" x2="684" y2="203"/><circle class="point" cx="628" cy="197" r="5"/></g>
+      <g><text x="245" y="245" font-size="13" text-anchor="end">More data integrations</text><line class="ci" x1="523" y1="240" x2="635" y2="240"/><line class="cap" x1="523" y1="234" x2="523" y2="246"/><line class="cap" x1="635" y1="234" x2="635" y2="246"/><circle class="point" cx="579" cy="240" r="5"/></g>
+      <g><text x="245" y="288" font-size="13" text-anchor="end">Lower subscription price</text><line class="ci" x1="430" y1="283" x2="536" y2="283"/><line class="cap" x1="430" y1="277" x2="430" y2="289"/><line class="cap" x1="536" y1="277" x2="536" y2="289"/><circle class="point" cx="483" cy="283" r="5"/></g>
+      <g><text x="245" y="331" font-size="13" text-anchor="end">Higher-quality synthetic panels</text><line class="ci" x1="369" y1="326" x2="479" y2="326"/><line class="cap" x1="369" y1="320" x2="369" y2="332"/><line class="cap" x1="479" y1="320" x2="479" y2="332"/><circle class="point" cx="424" cy="326" r="5"/></g>
+      <g><text x="245" y="374" font-size="13" text-anchor="end">Built-in human interviews</text><line class="ci" x1="279" y1="369" x2="397" y2="369"/><line class="cap" x1="279" y1="363" x2="279" y2="375"/><line class="cap" x1="397" y1="363" x2="397" y2="375"/><circle class="point" cx="338" cy="369" r="5"/></g>
+    </svg>
+    <figcaption>Intervals describe uncertainty in each item’s utility relative to the zero-centered scale. Overlap is a warning against over-reading adjacent ranks; a formal contrast requires the covariance between item estimates.</figcaption>
+  </figure>
+  <p>The utility plot is the statistically faithful view. For a planning conversation, the same estimates can be exponentiated and normalized into <strong>relative preference shares</strong> that sum to 100 percent:</p>
+  <table><thead><tr><th>Priority</th><th>Preference share</th><th>Best − worst count</th></tr></thead><tbody>
+    <tr><td>Stronger privacy controls</td><td>21.6%</td><td>+21</td></tr>
+    <tr><td>Easier study setup</td><td>17.4%</td><td>+13</td></tr>
+    <tr><td>Richer reports and exports</td><td>16.6%</td><td>+12</td></tr>
+    <tr><td>Faster analysis turnaround</td><td>16.2%</td><td>+11</td></tr>
+    <tr><td>More data integrations</td><td>12.4%</td><td>+4</td></tr>
+    <tr><td>Lower subscription price</td><td>7.3%</td><td>−10</td></tr>
+    <tr><td>Higher-quality synthetic panels</td><td>5.3%</td><td>−19</td></tr>
+    <tr><td>Built-in human interviews</td><td>3.3%</td><td>−32</td></tr>
+  </tbody></table>
+  <div class="note"><strong>How to present this to a decision-maker.</strong> Use preference shares for relative allocation and the dot-and-whisker plot for uncertainty. Call them model-derived priority shares, not respondent percentages or forecast market shares. The best-minus-worst counts are an intuitive descriptive check, while the MNL utilities are the inferential result.</div>
+  <p>The utilities are relative and sum to zero. In this demonstration panel, privacy leads; setup, exports, and analysis speed form a less clearly separated second group. With only six synthetic personas, the result shows that the pipeline works—not what a market believes.</p>
+
+  <h2>Reproduce and audit</h2>
+  <p>The concise audit record is checked in as <a href="../examples/maxdiff-roadmap/results-summary.json"><code>results-summary.json</code></a>. Green’s live provenance is under <code>.green/</code>; generated EDSL objects and the typed Results package are under <code>green_jobs/</code>.</p>
+  <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap next</code></pre>
+  <details><summary>Show final state</summary><pre><code>{"phase":"verification-ready","blockers":[],"recommended":{"command":"green report maxdiff roadmap_maxdiff"}}</code></pre></details>
+  <footer>Green · agent-first conjoint and preference studies · <a href="index.html">Worked conjoint tutorial</a></footer>
+</main><script src="assets/tutorial.js"></script></body></html>

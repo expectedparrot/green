@@ -12,9 +12,10 @@ def infer_phase(store: Store | None) -> str:
     if store is None or not store.exists():
         return "no-project"
     state = store.state()
-    if not state["dimensions"]:
+    is_maxdiff = state["project"]["study_type"] == "maxdiff"
+    if (is_maxdiff and not state.get("item_lists")) or (not is_maxdiff and not state["dimensions"]):
         return "definition-empty"
-    if store.validate_generic_conjoint_definition():
+    if store.validate_definition():
         return "definition-incomplete"
     if not state["designs"]:
         if not state["agent_lists"]:
@@ -28,7 +29,7 @@ def infer_phase(store: Store | None) -> str:
         relevant_design_name = (generated_item.get("params") or {}).get("design") or relevant_design_name
     relevant_design = state["designs"][relevant_design_name]
     relevant_payload = read_table_payload(store.root / relevant_design["path"] / "design.parquet")
-    if not design_identifiability(relevant_payload, state.get("interactions", {}))["identifiable"]:
+    if not is_maxdiff and not design_identifiability(relevant_payload, state.get("interactions", {}))["identifiable"]:
         return "invalid-design"
     if not state["data"]:
         if not state["generated"] and not state["plans"]:
@@ -42,7 +43,12 @@ def infer_phase(store: Store | None) -> str:
             return "data-quality"
         import json
         quality = json.loads(quality_path.read_text(encoding="utf-8"))
-        if quality.get("data_hash") != data_event.get("artifact_hash") or not quality.get("valid"):
+        covered_by_model = any(
+            (model.get("data_ref") or {}).get("name") == data_name
+            and (model.get("coverage") or {}).get("missing_choice_policy") == "drop-task"
+            for model in state.get("models", {}).values()
+        )
+        if quality.get("data_hash") != data_event.get("artifact_hash") or (not quality.get("valid") and not covered_by_model):
             return "data-invalid"
     if not state["models"]:
         return "data-ready"
@@ -54,6 +60,8 @@ def infer_phase(store: Store | None) -> str:
 
 
 def required_report_kinds(state: dict) -> list[str]:
+    if state.get("project", {}).get("study_type") == "maxdiff":
+        return []
     required = ["partworths", "importance"]
     if any(item.get("type") == "continuous" for item in state.get("dimensions", {}).values()):
         required.append("wtp")
@@ -176,6 +184,14 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
             _step("Verify completed analysis", "green validate " + " ".join(f"--require-report {kind}" for kind in required_reports), "Assert report integrity, freshness, and required analytic coverage.")
         ],
     }
+    if state.get("project", {}).get("study_type") == "maxdiff":
+        steps["definition-empty"] = [_step("Add MaxDiff items", "green item add items item_a item_b item_c item_d", "Define at least four items using stable IDs; add display labels with --label id='Display label'.", kind="user_input")]
+        steps["definition-incomplete"] = [_step("Add more MaxDiff items", "green item add items item_e", "MaxDiff needs exactly one list containing at least four items.", kind="user_input")]
+        steps["design-ready"] = [_step("Generate balanced MaxDiff design", "green design generate --name main --method balanced --tasks-per-respondent 8 --alternatives 4 --versions 1 --seed 42", "Create balanced best/worst item sets.")]
+        steps["data-ready"] = [_step("Estimate pooled MaxDiff MNL", f"green estimate mnl --data {data_name} --name maxdiff_mnl", "Fit pooled item utilities from best/worst implied pairs.")]
+        steps["data-invalid"] = [_step("Exclude invalid MaxDiff tasks explicitly", f"green estimate mnl --data {data_name} --name maxdiff_mnl --missing-choice-policy drop-task", "Persist an auditable task-level exclusion policy, or correct and re-import the source results.", kind="blocked")]
+        if phase == "verification-ready" and models:
+            steps["verification-ready"] = [_step("View MaxDiff ranking", f"green report maxdiff {next(reversed(models))}", "Return the ranked item utilities and fit diagnostics.")]
     return [_bind_step(step, store) for step in steps.get(phase, [])]
 
 

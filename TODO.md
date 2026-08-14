@@ -94,7 +94,8 @@ Implemented:
    - Extend `report save` to segment reports and future report kinds.
 
 9. Implement additional study types.
-   - MaxDiff: item commands, design generation, import, and MNL-ready transformation.
+   - Done: MaxDiff item commands, balanced designs, native `.ep` fielding/import, pooled paired MNL, and ranking reports.
+   - Next: MaxDiff HB, latent classes, posterior intervals, and richer saved reports.
    - Gabor-Granger: product/price-point commands, import, and report.
    - Van Westendorp: product command, import, PSM report, inversion quality checks.
    - Kano: feature commands, import, classification report.

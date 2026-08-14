@@ -12,14 +12,14 @@ from pathlib import Path
 import typer
 
 from . import __version__
-from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fit_latent_class, fit_mnl, simulate_market
+from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fit_latent_class, fit_maxdiff_mnl, fit_mnl, simulate_market
 from .codegen.edsl import build_design_payload_for_codegen
 from .docs import DOCS, load_doc, search_docs
 from .errors import AlreadyExists, GreenError, InvalidInput, NotFound, ValidationFailed
 from .fielding import build_edsl_artifacts, normalize_results
 from .identifiability import design_identifiability
 from .output import fail, finish
-from .quality import apply_missing_choice_policy, evaluate_choice_quality
+from .quality import apply_missing_choice_policy, evaluate_choice_quality, evaluate_maxdiff_quality
 from .schemas import read_table_payload, write_table_payload
 from .store import Store, file_hash, sha256_bytes, utc_now, validate_name, write_json
 from .workflow import phase_state, required_report_kinds
@@ -45,6 +45,7 @@ agent_list_app = typer.Typer(no_args_is_help=True)
 agent_app = typer.Typer(no_args_is_help=False)
 project_app = typer.Typer(no_args_is_help=True)
 field_app = typer.Typer(no_args_is_help=True)
+item_app = typer.Typer(no_args_is_help=True)
 
 
 class CliContext:
@@ -475,14 +476,15 @@ def validate(ctx: typer.Context, require_report: list[str] = typer.Option(None, 
     try:
         store = store_from_ctx(ctx)
         chain_issues = store.validate_event_chain()
-        definition_issues = store.validate_generic_conjoint_definition()
+        definition_issues = store.validate_definition()
         artifact_issues, artifact_warnings = validate_artifact_events(store)
         design_identifiability_checks = {}
         design_identifiability_issues = []
-        for design_name in store.state().get("designs", {}):
-            diagnostics = design_identifiability_for(store, design_name)
-            design_identifiability_checks[design_name] = diagnostics
-            design_identifiability_issues.extend({**issue, "design": design_name} for issue in diagnostics["blocking_issues"])
+        if store.project()["study_type"] == "generic-conjoint":
+            for design_name in store.state().get("designs", {}):
+                diagnostics = design_identifiability_for(store, design_name)
+                design_identifiability_checks[design_name] = diagnostics
+                design_identifiability_issues.extend({**issue, "design": design_name} for issue in diagnostics["blocking_issues"])
         report_check = report_inventory(store, required=require_report or []) if require_report else None
         report_issues = report_check["issues"] if report_check else []
         issues = chain_issues + definition_issues + artifact_issues + design_identifiability_issues + report_issues
@@ -973,6 +975,60 @@ def agent_list_definition(agent_list: dict) -> dict:
     return {"name": agent_list["name"], "agents": agents}
 
 
+def require_maxdiff(store: Store) -> None:
+    if store.project()["study_type"] != "maxdiff":
+        raise ValidationFailed("Item commands require a MaxDiff study.", {"study_type": store.project()["study_type"]}, "Initialize with `green init --type maxdiff`.")
+
+
+@item_app.command("add")
+def item_add(
+    ctx: typer.Context,
+    list_name: str,
+    items: list[str] = typer.Argument(...),
+    label: list[str] = typer.Option(None, "--label", help="Optional item_id=Display label."),
+) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        require_maxdiff(store)
+        labels = parse_key_values(label or [], "Use --label item_id='Display label'.")
+        existing = store.state().get("item_lists", {}).get(list_name, {})
+        duplicates = [item for item in items if item in existing]
+        if duplicates:
+            raise AlreadyExists("item", duplicates[0])
+        events = [store.append_event("green item add", "item.added", {"list": list_name, "item": item, "label": labels.get(item) or item}) for item in items]
+        finish("green item add", store.root, {"list": list_name, "items": list(store.state()["item_lists"][list_name].values()), "events": events}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green item add", None, exc, opts.human)
+
+
+@item_app.command("remove")
+def item_remove(ctx: typer.Context, list_name: str, item: str) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        require_maxdiff(store)
+        existing = store.state().get("item_lists", {}).get(list_name, {})
+        if item not in existing:
+            raise NotFound("item", item)
+        event = store.append_event("green item remove", "item.removed", {"list": list_name, "item": item, "previous": existing[item]})
+        finish("green item remove", store.root, {"event": event}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green item remove", None, exc, opts.human)
+
+
+@item_app.command("list")
+def item_list(ctx: typer.Context, list_name: str) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        require_maxdiff(store)
+        items = list(store.state().get("item_lists", {}).get(list_name, {}).values())
+        finish("green item list", store.root, {"list": list_name, "items": items, "count": len(items)}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green item list", None, exc, opts.human)
+
+
 def _next_agent_id(agent_list: dict) -> str:
     count = len(agent_list.get("agents", {}))
     return f"r{count + 1:03d}"
@@ -1233,6 +1289,42 @@ def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_r
     return rows, info
 
 
+def build_maxdiff_design_rows(state: dict, items_per_task: int, versions: int, tasks_per_respondent: int, seed: int) -> tuple[list[dict], dict]:
+    lists = state.get("item_lists", {})
+    items = list(next(iter(lists.values())).values()) if len(lists) == 1 else []
+    if items_per_task < 3 or items_per_task > len(items):
+        raise InvalidInput("MaxDiff items per task must be between 3 and the item count.", {"items_per_task": items_per_task, "item_count": len(items)})
+    rng = random.Random(seed)
+    rows = []
+    exposure = {item["id"]: 0 for item in items}
+    pairs = {tuple(sorted((a["id"], b["id"]))): 0 for a, b in itertools.combinations(items, 2)}
+    candidates = list(itertools.combinations(items, items_per_task))
+    for version in range(1, versions + 1):
+        for task_id in range(1, tasks_per_respondent + 1):
+            scored = []
+            for candidate in candidates:
+                ids = [item["id"] for item in candidate]
+                score = (sum(exposure[item_id] for item_id in ids), sum(pairs[tuple(sorted(pair))] for pair in itertools.combinations(ids, 2)), rng.random())
+                scored.append((score, candidate))
+            _, selected = min(scored, key=lambda value: value[0])
+            selected = list(selected)
+            rng.shuffle(selected)
+            for position, item in enumerate(selected, start=1):
+                rows.append({"design_id": "main", "version": version, "task_id": task_id, "item_position": position, "item_id": item["id"], "item_label": item["label"]})
+                exposure[item["id"]] += 1
+            for pair in itertools.combinations([item["id"] for item in selected], 2):
+                pairs[tuple(sorted(pair))] += 1
+    exposure_values = list(exposure.values())
+    pair_values = list(pairs.values())
+    diagnostics = {
+        "valid": max(exposure_values) - min(exposure_values) <= 1,
+        "item_exposure": exposure,
+        "exposure_range": [min(exposure_values), max(exposure_values)],
+        "pair_frequency_range": [min(pair_values), max(pair_values)],
+    }
+    return rows, {"actual_tasks_per_respondent": tasks_per_respondent, "items_per_task": items_per_task, "item_count": len(items), "balance": diagnostics}
+
+
 @design_app.command("generate")
 def design_generate(
     ctx: typer.Context,
@@ -1251,19 +1343,22 @@ def design_generate(
             raise AlreadyExists("design", name)
         store.ensure_definition_ready()
         state = store.state()
-        rows, design_info = build_design_rows(state, alternatives, versions, tasks_per_respondent=tasks_per_respondent, seed=seed)
-        identifiability = design_identifiability({"rows": rows}, state.get("interactions", {}))
+        is_maxdiff = state["project"]["study_type"] == "maxdiff"
+        if is_maxdiff and method != "balanced":
+            raise InvalidInput("MaxDiff design method must be balanced.", {"method": method}, "Use `--method balanced`.")
+        rows, design_info = (build_maxdiff_design_rows(state, alternatives, versions, tasks_per_respondent, seed) if is_maxdiff else build_design_rows(state, alternatives, versions, tasks_per_respondent=tasks_per_respondent, seed=seed))
+        identifiability = ({"identifiable": design_info["balance"]["valid"], "blocking_issues": [] if design_info["balance"]["valid"] else [{"code": "MAXDIFF_EXPOSURE_IMBALANCE", "message": "Item exposure differs by more than one."}], "balance": design_info["balance"]} if is_maxdiff else design_identifiability({"rows": rows}, state.get("interactions", {})))
         warnings = []
         actual_tasks = design_info.get("actual_tasks_per_respondent", 0)
         full_factorial = design_info.get("full_factorial_tasks", 0)
-        if actual_tasks < tasks_per_respondent:
+        if not is_maxdiff and actual_tasks < tasks_per_respondent:
             warnings.append({
                 "code": "TASKS_CAPPED",
                 "message": f"Profile space has only {design_info['profiles_available']} combos; generated {actual_tasks} tasks (requested {tasks_per_respondent}).",
                 "full_factorial_tasks": full_factorial,
                 "actual_tasks_per_respondent": actual_tasks,
             })
-        elif design_info.get("sampled"):
+        elif not is_maxdiff and design_info.get("sampled"):
             warnings.append({
                 "code": "TASKS_SUBSAMPLED",
                 "message": f"Full-factorial would require {full_factorial} tasks; sampled {actual_tasks} as requested (seed={seed}).",
@@ -1276,7 +1371,8 @@ def design_generate(
         abs_dir = store.root / rel_dir
         abs_dir.mkdir(parents=True, exist_ok=True)
         design_path = abs_dir / "design.parquet"
-        write_table_payload(design_path, rows, artifact_kind="design", project=state["project"], schema="cbc-design-v1", row_key="rows")
+        design_schema = "maxdiff-design-v1" if is_maxdiff else "cbc-design-v1"
+        write_table_payload(design_path, rows, artifact_kind="design", project=state["project"], schema=design_schema, row_key="rows")
         artifact_hash = file_hash(design_path)
         meta = {
             "name": name,
@@ -1290,10 +1386,11 @@ def design_generate(
                 "actual_tasks_per_respondent": actual_tasks,
                 "full_factorial_tasks": full_factorial,
                 "alternatives": alternatives,
+                "items_per_task": alternatives if is_maxdiff else None,
                 "versions": versions,
             },
             "seed": seed,
-            "schema": "cbc-design-v1",
+            "schema": design_schema,
             "identifiability": identifiability,
         }
         write_json(abs_dir / "meta.json", meta)
@@ -1317,7 +1414,7 @@ def design_inspect(ctx: typer.Context, name: str) -> None:
         design = store.require_design(name)
         meta = json.loads((store.root / design["path"] / "meta.json").read_text(encoding="utf-8"))
         payload = read_artifact_json(store, design["path"], "design.parquet")
-        diagnostics = design_identifiability(payload, store.state().get("interactions", {}))
+        diagnostics = meta.get("identifiability") if store.project()["study_type"] == "maxdiff" else design_identifiability(payload, store.state().get("interactions", {}))
         finish("green design inspect", store.root, {"meta": meta, "preview": payload["rows"][:10], "n_rows": len(payload["rows"]), "identifiability": diagnostics}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green design inspect", None, exc, opts.human)
@@ -1331,7 +1428,10 @@ def design_validate(ctx: typer.Context, name: str) -> None:
         design = store.require_design(name)
         path = store.root / design["path"] / "design.parquet"
         integrity_ok = path.exists() and file_hash(path) == design["artifact_hash"]
-        diagnostics = design_identifiability(read_artifact_json(store, design["path"], "design.parquet"), store.state().get("interactions", {})) if path.exists() else None
+        if path.exists() and store.project()["study_type"] == "maxdiff":
+            diagnostics = json.loads((store.root / design["path"] / "meta.json").read_text(encoding="utf-8")).get("identifiability")
+        else:
+            diagnostics = design_identifiability(read_artifact_json(store, design["path"], "design.parquet"), store.state().get("interactions", {})) if path.exists() else None
         issues = [] if integrity_ok else [{"code": "HASH_MISMATCH", "message": "Design artifact hash does not match event payload."}]
         if diagnostics:
             issues.extend(diagnostics["blocking_issues"])
@@ -1342,6 +1442,9 @@ def design_validate(ctx: typer.Context, name: str) -> None:
 
 def design_identifiability_for(store: Store, name: str, realized_task_keys: set[tuple[int, int]] | None = None) -> dict:
     design = store.require_design(name)
+    if store.project()["study_type"] == "maxdiff":
+        meta = json.loads((store.root / design["path"] / "meta.json").read_text(encoding="utf-8"))
+        return meta["identifiability"]
     payload = read_artifact_json(store, design["path"], "design.parquet")
     return design_identifiability(payload, store.state().get("interactions", {}), realized_task_keys=realized_task_keys)
 
@@ -1449,7 +1552,7 @@ def _field_build(
         work_rel = Path("green_jobs") / job
         work_abs = store.root / work_rel
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
-        codegen_payload = build_design_payload_for_codegen(design_payload)
+        codegen_payload = design_payload if store.project()["study_type"] == "maxdiff" else build_design_payload_for_codegen(design_payload)
         payload_bytes = json.dumps(codegen_payload, sort_keys=True).encode("utf-8")
         payload_hash = sha256_bytes(payload_bytes)
         project = store.project()
@@ -1617,7 +1720,8 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
         generated_params = store.state()["generated"].get(job, {}).get("params", {})
         expected_interviews = len(agent_list_definition(require_agent_list_state(store, generated_params.get("agent_list")))["agents"]) if generated_params.get("agent_list") else 3
         suggested_model = generated_params.get("model") or "gpt-5.4-mini"
-        total_calls = expected_interviews * summary["n_tasks"]
+        questions_per_task = 2 if store.project()["study_type"] == "maxdiff" else 1
+        total_calls = expected_interviews * summary["n_tasks"] * questions_per_task
         runtime_lower = max(30, int(total_calls * 0.1))
         runtime_upper = max(60, int(total_calls * 5))
         plan = {
@@ -1628,6 +1732,7 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
             "estimates": {
                 "respondents": expected_interviews,
                 "tasks": summary["n_tasks"],
+                "questions_per_task": questions_per_task,
                 "response_rows": int(expected_interviews * summary["n_rows"]),
                 "external_model_calls": total_calls,
                 "runtime_seconds": {
@@ -1654,25 +1759,31 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
 
 
 @plan_app.command("estimate")
-def plan_estimate(ctx: typer.Context, data: str = typer.Option(..., "--data"), method: str = typer.Option(..., "--method"), name: str = typer.Option(..., "--name")) -> None:
+def plan_estimate(ctx: typer.Context, data: str = typer.Option(..., "--data"), method: str = typer.Option(..., "--method"), name: str = typer.Option(..., "--name"), missing_choice_policy: str | None = typer.Option(None, "--missing-choice-policy")) -> None:
     opts = ctx_opts(ctx)
     try:
         progress(opts, "green plan estimate", "start", "Preparing estimation plan.", data=data, method=method, name=name)
         if method not in {"mnl", "hb", "latent-class"}:
             raise InvalidInput("Estimate method must be mnl, hb, or latent-class.", {"method": method})
         store = store_from_ctx(ctx)
+        if store.project()["study_type"] == "maxdiff" and method != "mnl":
+            raise ValidationFailed("Only pooled MNL is implemented for MaxDiff.", {"study_type": "maxdiff", "method": method}, "Use `green plan estimate --method mnl`.")
         validate_name(name, "model")
         data_event = require_data_event(store, data)
         quality = quality_for_data(store, data_event)
-        if not quality["valid"]:
+        if not quality["valid"] and missing_choice_policy != "drop-task":
             raise ValidationFailed("Cannot plan estimation for data with blocking quality issues.", {"blocking_issues": quality["blocking_issues"]}, "Correct the data or invoke an estimator with an explicit missing-choice policy.")
+        if missing_choice_policy not in {None, "drop-task"}:
+            raise InvalidInput("Missing-choice policy must be drop-task when provided.", {"missing_choice_policy": missing_choice_policy})
         responses = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
         respondent_ids = respondent_ids_from_responses(responses)
         task_keys = {(row.get("respondent_id"), row.get("version"), row.get("task_id")) for row in responses}
         design_ref = data_event.get("design_ref", {})
-        n_parameters = len(store.state().get("dimensions", {}))
+        n_parameters = (sum(len(items) for items in store.state().get("item_lists", {}).values()) - 1) if store.project()["study_type"] == "maxdiff" else len(store.state().get("dimensions", {}))
         requires_approval = method in {"hb", "latent-class"}
         command = f"green estimate {method} --data {data} --name {name}"
+        if missing_choice_policy:
+            command += f" --missing-choice-policy {missing_choice_policy}"
         if method == "mnl":
             command += " --dry-run"
         plan = {
@@ -1681,7 +1792,7 @@ def plan_estimate(ctx: typer.Context, data: str = typer.Option(..., "--data"), m
             "requires_user_approval": requires_approval,
             "approval_reason": "Expensive or long-running estimation should be reviewed before execution." if requires_approval else "MNL milestone estimation is local and inexpensive.",
             "method": method,
-            "inputs": {"data": data, "design": design_ref},
+            "inputs": {"data": data, "design": design_ref, "missing_choice_policy": missing_choice_policy},
             "estimates": {
                 "respondents": len(respondent_ids),
                 "respondent_tasks": len(task_keys),
@@ -1740,7 +1851,7 @@ def quality_for_data(store: Store, data_event: dict) -> dict:
     design_event = store.require_design(design_name)
     design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
     responses = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
-    return evaluate_choice_quality(design_payload, responses)
+    return evaluate_maxdiff_quality(design_payload, responses) if store.project()["study_type"] == "maxdiff" else evaluate_choice_quality(design_payload, responses)
 
 
 def estimation_responses(store: Store, data_event: dict, responses_payload: dict, policy: str | None) -> tuple[dict, dict]:
@@ -1807,6 +1918,11 @@ def simulate_stub(ctx: typer.Context, design: str = typer.Option(..., "--design"
         for respondent_index in range(1, respondents + 1):
             respondent_id = f"stub_{respondent_index:04d}"
             for (version, task_id), alternatives in sorted(rows_by_task.items()):
+                if store.project()["study_type"] == "maxdiff":
+                    best, worst = rng.sample(alternatives, 2)
+                    for item in sorted(alternatives, key=lambda value: int(value["item_position"])):
+                        responses.append({"respondent_id": respondent_id, "version": version, "task_id": task_id, "item_id": item["item_id"], "best": item["item_id"] == best["item_id"], "worst": item["item_id"] == worst["item_id"]})
+                    continue
                 chosen = rng.choice(alternatives)
                 for alternative in sorted(alternatives, key=lambda item: int(item["alternative_id"])):
                     responses.append({
@@ -2056,11 +2172,15 @@ def estimate_mnl(
         design_event = store.require_design(design_name)
         design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         responses_payload = read_artifact_json(store, data_event["path"], "responses.parquet")
-        responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
+        is_maxdiff = store.project()["study_type"] == "maxdiff"
+        if is_maxdiff:
+            responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
+        else:
+            responses_payload, coverage = estimation_responses(store, data_event, responses_payload, missing_choice_policy)
         realized_task_keys = {(int(row["version"]), int(row["task_id"])) for row in responses_payload.get("responses", [])}
         identifiability = require_identifiable_design(store, design_name, stage="MNL estimation", realized_task_keys=realized_task_keys)
         current_state = store.state()
-        analysis = fit_mnl(design_payload, responses_payload, current_state.get("interactions", {})) if method == "mle" else estimate_choice_counts(design_payload, responses_payload, current_state.get("interactions", {}))
+        analysis = fit_maxdiff_mnl(design_payload, responses_payload) if is_maxdiff else (fit_mnl(design_payload, responses_payload, current_state.get("interactions", {})) if method == "mle" else estimate_choice_counts(design_payload, responses_payload, current_state.get("interactions", {})))
         if dry_run:
             finish(
                 "green estimate mnl",
@@ -2075,15 +2195,17 @@ def estimate_mnl(
         abs_dir.mkdir(parents=True, exist_ok=True)
         write_table_payload(abs_dir / "coefficients.parquet", analysis["coefficients"], artifact_kind="model-coefficients", project=store.project(), schema="choice-counts-coefficients-v1", row_key="coefficients")
         constraints = current_state.get("constraints", {})
-        constraint_checks = constraint_diagnostics(analysis["coefficients"], constraints, current_state.get("dimensions", {}))
+        constraint_checks = [] if is_maxdiff else constraint_diagnostics(analysis["coefficients"], constraints, current_state.get("dimensions", {}))
         diagnostics = {
             "method": analysis["method"],
-            "note": "Maximum-likelihood MNL." if analysis["method"] == "mnl-mle" else "Diagnostic estimator: centered chosen rates by attribute level.",
+            "note": "Paired Bradley-Terry MNL from best/worst implied comparisons." if is_maxdiff else ("Maximum-likelihood MNL." if analysis["method"] == "mnl-mle" else "Diagnostic estimator: centered chosen rates by attribute level."),
             "n_response_rows": analysis["n_response_rows"],
             "n_tasks": analysis.get("n_tasks"),
             "log_likelihood": analysis.get("log_likelihood"),
             "converged": analysis.get("converged"),
             "optimizer_message": analysis.get("optimizer_message"),
+            "ranking": analysis.get("ranking"),
+            "n_comparisons": analysis.get("n_comparisons"),
             "importance": analysis["importance"],
             "constraints": constraint_checks,
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
@@ -2131,6 +2253,8 @@ def estimate_hb(
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
+        if store.project()["study_type"] == "maxdiff":
+            raise ValidationFailed("MaxDiff hierarchical Bayes is not implemented yet.", {"study_type": "maxdiff"}, "Use `green estimate mnl` for the pooled paired estimator.")
         validate_name(name, "model")
         if iterations < 1:
             raise InvalidInput("Iterations must be positive.", {"iterations": iterations})
@@ -2274,6 +2398,8 @@ def estimate_latent_class(
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
+        if store.project()["study_type"] == "maxdiff":
+            raise ValidationFailed("MaxDiff latent-class estimation is not implemented yet.", {"study_type": "maxdiff"}, "Use `green estimate mnl` for the pooled paired estimator.")
         validate_name(name, "model")
         if iterations < 1:
             raise InvalidInput("Iterations must be positive.", {"iterations": iterations})
@@ -2432,6 +2558,21 @@ def report_partworths(ctx: typer.Context, model: str, attribute: str | None = ty
         finish("green report partworths", store.root, {"model": model, "coverage": diagnostics.get("coverage"), "identifiability": diagnostics.get("identifiability"), "terms_omitted": [], "partworths": coeffs}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report partworths", None, exc, opts.human)
+
+
+@report_app.command("maxdiff")
+def report_maxdiff(ctx: typer.Context, model: str) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        if store.project()["study_type"] != "maxdiff":
+            raise ValidationFailed("MaxDiff reports require a MaxDiff project.", {"study_type": store.project()["study_type"]})
+        model_event = require_model_event(store, model)
+        diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
+        ranking = diagnostics.get("ranking") or sorted(read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"], key=lambda row: -row["estimate"])
+        finish("green report maxdiff", store.root, {"model": model, "method": diagnostics.get("method"), "ranking": ranking, "n_tasks": diagnostics.get("n_tasks"), "n_comparisons": diagnostics.get("n_comparisons"), "log_likelihood": diagnostics.get("log_likelihood")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green report maxdiff", None, exc, opts.human)
 
 
 @report_app.command("importance")
@@ -3304,6 +3445,7 @@ app.add_typer(agent_list_app, name="agent-list")
 app.add_typer(agent_app, name="agent")
 app.add_typer(design_app, name="design")
 app.add_typer(field_app, name="field")
+app.add_typer(item_app, name="item")
 app.add_typer(docs_app, name="docs")
 app.add_typer(workflow_app, name="workflow")
 app.add_typer(plan_app, name="plan")

@@ -1,0 +1,22 @@
+{
+  "schema": "green-maxdiff-example-summary-v1",
+  "results_uuid": "20401842-a04d-4f6e-833f-ad4825a1d63d",
+  "human_survey_uuid": "a49f8dde-e9a6-4cf9-bf97-a57fa826f9dd",
+  "model": "gpt-5.4-mini",
+  "respondents": 6,
+  "tasks_observed": 120,
+  "tasks_used": 120,
+  "tasks_excluded": 0,
+  "comparisons": 600,
+  "log_likelihood": -355.98762331180717,
+  "ranking": [
+    {"rank": 1, "item_id": "stronger_privacy", "label": "Stronger privacy controls", "utility": 0.7100408242379462, "standard_error": 0.15430481292822448, "preference_share": 0.2155},
+    {"rank": 2, "item_id": "easier_setup", "label": "Easier study setup", "utility": 0.4930395505127796, "standard_error": 0.1611550570503606, "preference_share": 0.1735},
+    {"rank": 3, "item_id": "richer_exports", "label": "Richer reports and exports", "utility": 0.4471579297809964, "standard_error": 0.15674101698758564, "preference_share": 0.1657},
+    {"rank": 4, "item_id": "faster_analysis", "label": "Faster analysis turnaround", "utility": 0.427315050800686, "standard_error": 0.15851702635023812, "preference_share": 0.1624},
+    {"rank": 5, "item_id": "better_integrations", "label": "More data integrations", "utility": 0.1570474270890026, "standard_error": 0.15745165625291527, "preference_share": 0.1240},
+    {"rank": 6, "item_id": "lower_price", "label": "Lower subscription price", "utility": -0.3698951208541139, "standard_error": 0.14960970234286103, "preference_share": 0.0732},
+    {"rank": 7, "item_id": "synthetic_panels", "label": "Higher-quality synthetic panels", "utility": -0.6961483437777544, "standard_error": 0.15514727872964051, "preference_share": 0.0528},
+    {"rank": 8, "item_id": "human_interviews", "label": "Built-in human interviews", "utility": -1.1685573177895427, "standard_error": 0.165572746622257, "preference_share": 0.0329}
+  ]
+}

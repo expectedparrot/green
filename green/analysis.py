@@ -8,6 +8,66 @@ import numpy as np
 from scipy.optimize import minimize
 
 
+def fit_maxdiff_mnl(design_payload: dict, responses_payload: dict) -> dict[str, Any]:
+    """Fit pooled Bradley-Terry utilities from best/worst implied pairs."""
+    labels = {str(row["item_id"]): str(row.get("item_label") or row["item_id"]) for row in design_payload.get("rows", [])}
+    item_ids = sorted(labels)
+    index = {item_id: position for position, item_id in enumerate(item_ids)}
+    grouped: dict[tuple[str, int, int], list[dict]] = defaultdict(list)
+    for row in responses_payload.get("responses", []):
+        grouped[(str(row["respondent_id"]), int(row["version"]), int(row["task_id"]))].append(row)
+    comparisons = []
+    for rows in grouped.values():
+        best = next(str(row["item_id"]) for row in rows if row.get("best") is True)
+        worst = next(str(row["item_id"]) for row in rows if row.get("worst") is True)
+        shown = [str(row["item_id"]) for row in rows]
+        comparisons.extend((best, other) for other in shown if other != best)
+        comparisons.extend((other, worst) for other in shown if other not in {best, worst})
+
+    def unpack(theta):
+        return np.concatenate(([0.0], np.asarray(theta, dtype=float)))
+
+    def objective(theta):
+        utility = unpack(theta)
+        return sum(np.logaddexp(0.0, -(utility[index[winner]] - utility[index[loser]])) for winner, loser in comparisons)
+
+    def gradient(theta):
+        utility = unpack(theta)
+        grad = np.zeros(len(item_ids))
+        for winner, loser in comparisons:
+            difference = utility[index[winner]] - utility[index[loser]]
+            probability_error = 1.0 / (1.0 + math.exp(max(-700.0, min(700.0, difference))))
+            grad[index[winner]] -= probability_error
+            grad[index[loser]] += probability_error
+        return grad[1:]
+
+    result = minimize(objective, np.zeros(max(0, len(item_ids) - 1)), jac=gradient, method="BFGS")
+    raw_utility = unpack(result.x)
+    centering = np.eye(len(item_ids)) - np.ones((len(item_ids), len(item_ids))) / len(item_ids)
+    utility = centering @ raw_utility
+    raw_covariance = np.zeros((len(item_ids), len(item_ids)))
+    if len(item_ids) > 1:
+        raw_covariance[1:, 1:] = np.asarray(result.hess_inv)
+    standard_errors = np.sqrt(np.maximum(0.0, np.diag(centering @ raw_covariance @ centering.T)))
+    counts = {item_id: {"shown": 0, "best": 0, "worst": 0} for item_id in item_ids}
+    for row in responses_payload.get("responses", []):
+        stats = counts[str(row["item_id"])]
+        stats["shown"] += 1
+        stats["best"] += int(row.get("best") is True)
+        stats["worst"] += int(row.get("worst") is True)
+    coefficients = []
+    for item_id in item_ids:
+        stats = counts[item_id]
+        coefficients.append({"dimension": "item", "level": item_id, "item_label": labels[item_id], "estimate": float(utility[index[item_id]]), "standard_error": float(standard_errors[index[item_id]]), **stats, "count_score": (stats["best"] - stats["worst"]) / stats["shown"] if stats["shown"] else 0.0})
+    ranking = sorted(coefficients, key=lambda row: (-row["estimate"], row["level"]))
+    share_denominator = sum(math.exp(row["estimate"]) for row in ranking)
+    for rank, row in enumerate(ranking, start=1):
+        row["rank"] = rank
+        row["preference_share"] = math.exp(row["estimate"]) / share_denominator if share_denominator else 0.0
+        row["best_minus_worst"] = row["best"] - row["worst"]
+    return {"method": "maxdiff-paired-mnl", "coefficients": coefficients, "ranking": ranking, "importance": [], "dimensions": ["item"], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": len(grouped), "n_comparisons": len(comparisons), "log_likelihood": float(-result.fun), "converged": bool(result.success), "optimizer_message": str(result.message)}
+
+
 def design_lookup(design_payload: dict) -> dict[tuple[int, int, int], dict]:
     lookup = {}
     for row in design_payload.get("rows", []):

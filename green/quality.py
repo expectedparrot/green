@@ -3,6 +3,37 @@ from __future__ import annotations
 from typing import Any
 
 
+def evaluate_maxdiff_quality(design_payload: dict, responses: list[dict]) -> dict[str, Any]:
+    expected = {(int(row["version"]), int(row["task_id"]), str(row["item_id"])) for row in design_payload.get("rows", [])}
+    expected_tasks = {(version, task) for version, task, _ in expected}
+    respondents = sorted({str(row.get("respondent_id")) for row in responses if row.get("respondent_id")})
+    grouped: dict[tuple[str, int, int], list[dict]] = {}
+    blocking = []
+    for row in responses:
+        try:
+            key = (str(row["respondent_id"]), int(row["version"]), int(row["task_id"]))
+            design_key = (key[1], key[2], str(row["item_id"]))
+        except (KeyError, TypeError, ValueError):
+            blocking.append({"code": "MALFORMED_RESPONSE_ROW", "row": row})
+            continue
+        if design_key not in expected:
+            blocking.append({"code": "UNKNOWN_ITEM", "item_id": row.get("item_id"), "version": key[1], "task_id": key[2]})
+        grouped.setdefault(key, []).append(row)
+    invalid = set()
+    for key, rows in grouped.items():
+        best = [row for row in rows if row.get("best") is True]
+        worst = [row for row in rows if row.get("worst") is True]
+        if len(best) != 1 or len(worst) != 1 or best[0].get("item_id") == worst[0].get("item_id"):
+            invalid.add(key)
+            blocking.append({"code": "MAXDIFF_SELECTION_INVALID", "respondent_id": key[0], "version": key[1], "task_id": key[2], "best_count": len(best), "worst_count": len(worst), "distinct": bool(best and worst and best[0].get("item_id") != worst[0].get("item_id"))})
+    for respondent_id in respondents:
+        observed = {(version, task) for rid, version, task in grouped if rid == respondent_id}
+        for version, task in expected_tasks - observed:
+            invalid.add((respondent_id, version, task))
+            blocking.append({"code": "TASK_MISSING", "respondent_id": respondent_id, "version": version, "task_id": task})
+    return {"valid": not blocking, "blocking_issues": blocking, "issues": blocking, "warnings": [], "counts": {"respondents": len(respondents), "tasks_expected": len(respondents) * len(expected_tasks), "tasks_observed": len(grouped), "tasks_complete": len(grouped) - len(invalid), "tasks_invalid": len(invalid), "rows": len(responses)}, "n_respondents": len(respondents), "n_response_rows": len(responses), "n_respondent_tasks": len(grouped), "n_choice_rows": sum(bool(row.get("best")) + bool(row.get("worst")) for row in responses), "invalid_task_keys": [list(key) for key in sorted(invalid)]}
+
+
 def evaluate_choice_quality(design_payload: dict, responses: list[dict]) -> dict[str, Any]:
     """Return the blocking quality contract shared by next and estimators."""
     expected_design_keys = {
@@ -101,7 +132,7 @@ def apply_missing_choice_policy(responses: list[dict], quality: dict, policy: st
             {"blocking_issues": quality["blocking_issues"], "counts": quality["counts"]},
             "Correct and re-import the results, or explicitly pass `--missing-choice-policy drop-task` to record task exclusion.",
         )
-    unsupported = [issue for issue in quality["blocking_issues"] if issue["code"] not in {"TASK_CHOICE_COUNT_INVALID", "TASK_MISSING"}]
+    unsupported = [issue for issue in quality["blocking_issues"] if issue["code"] not in {"TASK_CHOICE_COUNT_INVALID", "MAXDIFF_SELECTION_INVALID", "TASK_MISSING"}]
     if unsupported:
         from .errors import ValidationFailed
 

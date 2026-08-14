@@ -60,39 +60,78 @@ def build_edsl_artifacts(
     except ImportError as error:
         raise FieldingError("EDSL is required; install Green with the `fielding` extra.") from error
 
-    payload = build_design_payload_for_codegen(design_payload, dimension_meta=dimension_meta)
     description = (study_description or DEFAULT_STUDY_DESCRIPTION).strip()
     questions = []
     question_map: dict[str, dict] = {}
-    for task in payload["tasks"]:
-        question_name = f"choice_v{task['version']}_t{task['task_id']}"
-        options = [
-            _option_label(alternative, payload["dimensions"], dimension_meta)
-            for alternative in task["alternatives"]
-        ]
-        questions.append(
-            QuestionMultipleChoice(
-                question_name=question_name,
-                question_text=(
-                    f"You are participating in a conjoint study about {description}.\n\n"
-                    "Consider all attributes shown, including price where present, and select "
-                    "the alternative you would be most likely to choose in a real decision."
-                ),
-                question_options=options,
+    is_maxdiff = bool(design_payload.get("rows") and "item_id" in design_payload["rows"][0])
+    if is_maxdiff:
+        grouped: dict[tuple[int, int], list[dict]] = {}
+        for row in design_payload["rows"]:
+            grouped.setdefault((int(row["version"]), int(row["task_id"])), []).append(row)
+        for (version, task_id), task_items in sorted(grouped.items()):
+            task_items.sort(key=lambda row: int(row["item_position"]))
+            options = [row["item_label"] for row in task_items]
+            best_question = f"best_v{version}_t{task_id}"
+            worst_question = f"worst_v{version}_t{task_id}"
+            common_text = f"You are participating in a MaxDiff study about {description}."
+            questions.append(
+                QuestionMultipleChoice(
+                    question_name=best_question,
+                    question_text=f"{common_text}\n\nWhich item is best?",
+                    question_options=options,
+                )
             )
-        )
-        question_map[question_name] = {
-            "version": task["version"],
-            "task_id": task["task_id"],
-            "options": [
-                {
-                    "label": label,
-                    "alternative_id": int(alternative["alternative_id"]),
-                    "profile_id": alternative.get("profile_id"),
-                }
-                for label, alternative in zip(options, task["alternatives"])
-            ],
-        }
+            questions.append(
+                QuestionMultipleChoice(
+                    question_name=worst_question,
+                    question_text=(
+                        f"{common_text}\n\n"
+                        f"You selected {{{{ {best_question}.answer }}}} as best. "
+                        "Which different item is worst? Do not select the item you chose as best."
+                    ),
+                    question_options=options,
+                )
+            )
+            question_map[f"maxdiff_v{version}_t{task_id}"] = {
+                "kind": "maxdiff",
+                "version": version,
+                "task_id": task_id,
+                "best_question": best_question,
+                "worst_question": worst_question,
+                "options": [{"label": row["item_label"], "item_id": row["item_id"]} for row in task_items],
+            }
+    else:
+        payload = build_design_payload_for_codegen(design_payload, dimension_meta=dimension_meta)
+        for task in payload["tasks"]:
+            question_name = f"choice_v{task['version']}_t{task['task_id']}"
+            options = [
+                _option_label(alternative, payload["dimensions"], dimension_meta)
+                for alternative in task["alternatives"]
+            ]
+            questions.append(
+                QuestionMultipleChoice(
+                    question_name=question_name,
+                    question_text=(
+                        f"You are participating in a conjoint study about {description}.\n\n"
+                        "Consider all attributes shown, including price where present, and select "
+                        "the alternative you would be most likely to choose in a real decision."
+                    ),
+                    question_options=options,
+                )
+            )
+            question_map[question_name] = {
+                "kind": "cbc",
+                "version": task["version"],
+                "task_id": task["task_id"],
+                "options": [
+                    {
+                        "label": label,
+                        "alternative_id": int(alternative["alternative_id"]),
+                        "profile_id": alternative.get("profile_id"),
+                    }
+                    for label, alternative in zip(options, task["alternatives"])
+                ],
+            }
 
     survey = Survey(questions)
     edsl_agents = None
@@ -126,8 +165,8 @@ def build_edsl_artifacts(
 
     schema = {
         "questions": {
-            question_name: {"optional": False}
-            for question_name in question_map
+            question.question_name: {"optional": False}
+            for question in questions
         }
     }
     schema_path = directory / "humanize-schema.json"
@@ -182,6 +221,23 @@ def normalize_results(path: Path, question_map: dict[str, dict]) -> dict[str, An
         }
         answers = item.get("answer") or {}
         for question_name, mapping in question_map.items():
+            if mapping.get("kind") == "maxdiff":
+                best_answer = answers.get(mapping["best_question"])
+                worst_answer = answers.get(mapping["worst_question"])
+                for option in mapping["options"]:
+                    responses.append(
+                        {
+                            "respondent_id": respondent_id,
+                            "version": mapping["version"],
+                            "task_id": mapping["task_id"],
+                            "item_id": option["item_id"],
+                            "best": best_answer == option["label"],
+                            "worst": worst_answer == option["label"],
+                            "best_answer_text": best_answer,
+                            "worst_answer_text": worst_answer,
+                        }
+                    )
+                continue
             raw_answer = answers.get(question_name)
             selected_id = None
             for option_index, option in enumerate(mapping["options"]):
