@@ -84,24 +84,21 @@ $ green next
   <pre><code>green validate
 green design generate --name main --method full-factorial \
   --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
-green design codegen main --job-name main --agent-list panel</code></pre>
+green field build --design main --job-name main --agent-list panel</code></pre>
 
   <h2>The EDSL handoff is explicit</h2>
   <p><span class="pill">No hidden model calls</span></p>
-  <pre><code># Build an inspectable Jobs artifact locally
-python green_jobs/main/run_survey.py \
-  --build-job green_jobs/main/jobs.json
+  <pre><code># Inspect the native, git-backed Jobs package locally
+ep inspect green_jobs/main/jobs.ep
+ep jobs cost green_jobs/main/jobs.ep
 
 # After the user approves model, prediction count, time, and cost risk
-ep run --jobs green_jobs/main/jobs.json \
-  --output green_jobs/main/results/edsl_results.json
+ep run green_jobs/main/jobs.ep --model &lt;model-name&gt; \
+  --output green_jobs/main/results.ep
 
-# Normalize and bring the evidence home
-python green_jobs/main/run_survey.py \
-  --normalize-results green_jobs/main/results/edsl_results.json \
-  --output green_jobs/main/results/results.json
-green data import-edsl green_jobs/main/results/results.json \
-  --design main --name field_run_1</code></pre>
+# Register and normalize the typed Results package
+green data import-edsl green_jobs/main/results.ep \
+  --design main --job-name main --name field_run_1</code></pre>
 
   <h2>Turn choices into a decision</h2>
   <div class="grid">

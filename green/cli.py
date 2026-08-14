@@ -5,6 +5,7 @@ import itertools
 import io
 import json
 import random
+import shutil
 import sys
 from pathlib import Path
 
@@ -12,9 +13,10 @@ import typer
 
 from . import __version__
 from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fit_latent_class, fit_mnl, simulate_market
-from .codegen.edsl import build_design_payload_for_codegen, generate_edsl_script
+from .codegen.edsl import build_design_payload_for_codegen
 from .docs import DOCS, load_doc, search_docs
 from .errors import AlreadyExists, GreenError, InvalidInput, NotFound, ValidationFailed
+from .fielding import build_edsl_artifacts, normalize_results
 from .identifiability import design_identifiability
 from .output import fail, finish
 from .quality import apply_missing_choice_policy, evaluate_choice_quality
@@ -42,6 +44,7 @@ market_app = typer.Typer(no_args_is_help=True)
 agent_list_app = typer.Typer(no_args_is_help=True)
 agent_app = typer.Typer(no_args_is_help=False)
 project_app = typer.Typer(no_args_is_help=True)
+field_app = typer.Typer(no_args_is_help=True)
 
 
 class CliContext:
@@ -103,6 +106,7 @@ def find_entity(state: dict, name: str) -> dict:
         "reference_levels": "reference_levels",
         "design": "designs",
         "generated": "generated",
+        "fielding": "fieldings",
         "plan": "plans",
         "agent_list": "agent_lists",
         "data": "data",
@@ -131,6 +135,7 @@ def state_summary(state: dict) -> dict:
             "interactions": len(state.get("interactions", {})),
             "designs": len(state.get("designs", {})),
             "generated": len(state.get("generated", {})),
+            "fieldings": len(state.get("fieldings", {})),
             "plans": len(state.get("plans", {})),
             "agent_lists": len(state.get("agent_lists", {})),
             "data": len(state.get("data", {})),
@@ -1376,24 +1381,74 @@ def design_codegen(
     replace_generated: bool = typer.Option(False, "--replace-generated"),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
+    """Compatibility alias for ``green field build``."""
+    _field_build(
+        ctx,
+        design=name,
+        agent_list=agent_list,
+        job_name=job_name,
+        model=model,
+        copy_working=copy_working,
+        replace_generated=replace_generated,
+        dry_run=dry_run,
+        command="green design codegen",
+    )
+
+
+@field_app.command("build")
+def field_build(
+    ctx: typer.Context,
+    design: str = typer.Option(..., "--design"),
+    agent_list: str | None = typer.Option(None, "--agent-list"),
+    job_name: str | None = typer.Option(None, "--job-name"),
+    model: str = typer.Option("gpt-5.4-mini", "--model"),
+    copy_working: bool = typer.Option(True, "--copy-working/--no-copy-working"),
+    replace_generated: bool = typer.Option(False, "--replace-generated"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    _field_build(
+        ctx,
+        design=design,
+        agent_list=agent_list,
+        job_name=job_name,
+        model=model,
+        copy_working=copy_working,
+        replace_generated=replace_generated,
+        dry_run=dry_run,
+        command="green field build",
+    )
+
+
+def _field_build(
+    ctx: typer.Context,
+    *,
+    design: str,
+    agent_list: str | None,
+    job_name: str | None,
+    model: str,
+    copy_working: bool,
+    replace_generated: bool,
+    dry_run: bool,
+    command: str,
+) -> None:
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
-        design = store.require_design(name)
-        require_identifiable_design(store, name, stage="fielding code generation")
+        design_event = store.require_design(design)
+        require_identifiable_design(store, design, stage="fielding artifact construction")
         agents = None
         agent_list_hash = None
         if agent_list:
             agent_definition = agent_list_definition(require_agent_list_state(store, agent_list))
             agents = agent_definition["agents"]
             agent_list_hash = sha256_bytes(json.dumps(agent_definition, sort_keys=True).encode("utf-8"))
-        job = validate_name(job_name or name, "job_name")
+        job = validate_name(job_name or design, "job_name")
         generation_id = "gen_" + utc_now().replace("-", "").replace(":", "").replace(".", "")
         gen_rel = Path(".green") / "generated" / generation_id
         gen_abs = store.root / gen_rel
         work_rel = Path("green_jobs") / job
         work_abs = store.root / work_rel
-        design_payload = read_artifact_json(store, design["path"], "design.parquet")
+        design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
         codegen_payload = build_design_payload_for_codegen(design_payload)
         payload_bytes = json.dumps(codegen_payload, sort_keys=True).encode("utf-8")
         payload_hash = sha256_bytes(payload_bytes)
@@ -1409,82 +1464,107 @@ def design_codegen(
             }
             for dim_name, dim in dimensions_state.items()
         }
-        script = generate_edsl_script(
-            project_root=store.root,
-            generation_id=generation_id,
-            design_name=name,
-            design_hash=design["artifact_hash"],
-            design_payload_hash=payload_hash,
-            design_payload=design_payload,
-            output_path=Path("results") / "results.json",
-            model_name=model,
-            agents=agents,
-            study_description=study_description,
-            dimension_meta=dimension_meta,
-        )
+        jobs_rel = work_rel / "jobs.ep"
+        survey_rel = work_rel / "survey.ep"
+        results_rel = work_rel / "results.ep"
+        schema_rel = work_rel / "humanize-schema.json"
         manifest = {
-            "schema_version": "1.0",
+            "schema_version": "2.0",
             "generation_id": generation_id,
-            "kind": "edsl-fielding",
+            "kind": "edsl-fielding-packages",
             "created_at": utc_now(),
-            "design": {"name": name, "artifact_hash": design["artifact_hash"], "payload_hash": payload_hash},
+            "design": {"name": design, "artifact_hash": design_event["artifact_hash"], "payload_hash": payload_hash},
             "agent_list": {"name": agent_list, "hash": agent_list_hash} if agent_list else None,
-            "model": model,
+            "suggested_model": model,
             "files": [],
             "handoff": {
-                "protocol": "green-edsl-handoff-v1",
-                "ep_compatibility": {"cost_syntax": "ep jobs cost OBJECT_PATH", "run_syntax": "ep run --jobs OBJECT_PATH --output RESULTS_PATH"},
-                "build": {"argv": ["python", str(work_rel / "run_survey.py"), "--build-job", str(work_rel / "jobs.json")], "expected_outputs": [str(work_rel / "jobs.json")]},
-                "cost": {"argv": ["ep", "jobs", "cost", str(work_rel / "jobs.json")], "requires_user_approval": False, "may_spend_money": False},
-                "execute": {"argv": ["ep", "run", "--jobs", str(work_rel / "jobs.json"), "--output", str(work_rel / "results" / "edsl_results.json")], "expected_outputs": [str(work_rel / "results" / "edsl_results.json")], "requires_user_approval": True},
-                "normalize": {"argv": ["python", str(work_rel / "run_survey.py"), "--normalize-results", str(work_rel / "results" / "edsl_results.json"), "--output", str(work_rel / "results" / "results.json")], "expected_outputs": [str(work_rel / "results" / "results.json")]},
-                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(work_rel / "results" / "results.json"), "--design", name, "--name", "field_run_1"], "expected_event": "data.imported"},
+                "protocol": "green-edsl-handoff-v2",
+                "inspect": {"argv": ["ep", "inspect", str(jobs_rel)], "requires_user_approval": False},
+                "cost": {"argv": ["ep", "jobs", "cost", str(jobs_rel)], "requires_user_approval": False, "may_spend_money": False},
+                "execute": {"argv": ["ep", "run", str(jobs_rel), "--model", model, "--output", str(results_rel)], "expected_outputs": [str(results_rel)], "requires_user_approval": True},
+                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(results_rel), "--design", design, "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported"},
             },
-            "run": {"cwd": str(work_rel), "argv": ["python", "run_survey.py"], "expected_outputs": [str(work_rel / "results" / "results.json")], "note": "Compatibility shortcut; the canonical agent handoff is handoff.build/execute/normalize."},
-            "humanize": {"cwd": str(work_rel), "argv": ["python", "run_survey.py", "--humanize"], "expected_outputs": [str(work_rel / "results" / "human_survey.json")]},
-            "record_after": {"command": f"green data import-edsl {work_rel / 'results' / 'results.json'} --design {name} --name field_run_1"},
+            "humanize": {
+                "preview": {"argv": ["ep", "humanize", "preview", "--survey", str(survey_rel)]},
+                "create": {"argv": ["ep", "humanize", "create", "--jobs", str(jobs_rel), "--schema", str(schema_rel), "--name", f"Green conjoint — {job}"], "requires_user_approval": True},
+                "register": {"argv": ["green", "--project-dir", str(store.root), "field", "register", job, "--human-survey", "<uuid>"]},
+                "responses": {"argv": ["ep", "humanize", "responses", "<uuid>", "--output", str(results_rel)]},
+            },
+            "record_after": {"command": f"green data import-edsl {results_rel} --design {design} --job-name {job} --name field_run_1"},
         }
         if dry_run:
-            finish("green design codegen", store.root, {"dry_run": True, "manifest": manifest}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+            finish(command, store.root, {"dry_run": True, "manifest": manifest}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
             return
+        if work_abs.exists() and not replace_generated:
+            raise AlreadyExists("fielding job directory", str(work_rel))
         gen_abs.mkdir(parents=True, exist_ok=True)
-        (gen_abs / "run_survey.py").write_text(script, encoding="utf-8")
         write_json(gen_abs / "design_payload.json", codegen_payload)
-        (gen_abs / "Makefile").write_text("build-job:\n\tpython run_survey.py --build-job jobs.json\n\nrun-job: build-job\n\tep run --jobs jobs.json --output results/edsl_results.json\n\nnormalize:\n\tpython run_survey.py --normalize-results results/edsl_results.json --output results/results.json\n\nrun:\n\tpython run_survey.py\n\nhumanize:\n\tpython run_survey.py --humanize\n\nhumanize-dry-run:\n\tpython run_survey.py --humanize-dry-run\n", encoding="utf-8")
-        (gen_abs / "README.md").write_text(
-            f"# green job {job}\n\n"
-            "Canonical agent handoff:\n\n"
-            "1. `python run_survey.py --build-job jobs.json`\n"
-            "2. After approval: `ep run --jobs jobs.json --output results/edsl_results.json`\n"
-            "3. `python run_survey.py --normalize-results results/edsl_results.json --output results/results.json`\n\n"
-            "`python run_survey.py` remains a compatibility shortcut that builds and runs in-process.\n\n"
-            "Run `python run_survey.py --humanize` to create a Coop human survey URL. "
-            "Use `python run_survey.py --humanize-dry-run` to validate the humanize output locally.\n",
-            encoding="utf-8",
+        built = build_edsl_artifacts(
+            design_payload=design_payload,
+            dimension_meta=dimension_meta,
+            study_description=study_description,
+            agents=agents,
+            directory=gen_abs,
+            design_name=design,
         )
-        if copy_working:
-            if work_abs.exists() and not replace_generated:
-                raise AlreadyExists("generated job directory", str(work_rel))
-            work_abs.mkdir(parents=True, exist_ok=True)
-            for filename in ["run_survey.py", "design_payload.json", "Makefile", "README.md"]:
-                (work_abs / filename).write_bytes((gen_abs / filename).read_bytes())
-        for filename in ["run_survey.py", "design_payload.json", "Makefile", "README.md"]:
-            copied_to = str(work_rel / filename) if copy_working else None
-            manifest["files"].append({"path": filename, "sha256": file_hash(gen_abs / filename), "copied_to": copied_to})
+        manifest["edsl"] = {"commits": built["commits"], "question_map": built["question_map"]}
+        manifest["files"] = [
+            {"path": name, "kind": kind}
+            for kind, name in (("survey", "survey.ep"), ("jobs", "jobs.ep"), ("schema", "humanize-schema.json"), ("mapping", "question-map.json"), ("design", "design_payload.json"))
+            if (gen_abs / name).exists()
+        ]
+        if (gen_abs / "agent_list.ep").exists():
+            manifest["files"].append({"path": "agent_list.ep", "kind": "agent_list"})
         write_json(gen_abs / "manifest.json", manifest)
+        if copy_working:
+            if work_abs.exists():
+                shutil.rmtree(work_abs)
+            shutil.copytree(gen_abs, work_abs)
         artifact_hash = file_hash(gen_abs / "manifest.json")
         store.append_event(
-            f"green design codegen {name}",
+            command,
             "code.generated",
-            {"name": job, "kind": "edsl-fielding", "params": {"model": model, "design": name, "agent_list": agent_list}, "input_hash": design["artifact_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_rel) if copy_working else None},
+            {"name": job, "kind": "edsl-fielding-packages", "params": {"model": model, "design": design, "agent_list": agent_list}, "input_hash": design_event["artifact_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_rel) if copy_working else None},
         )
-        finish("green design codegen", store.root, {"manifest": manifest}, artifacts={"generated": str(gen_abs), "working": str(work_abs) if copy_working else None}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        warnings = [{"code": "DEPRECATED_COMMAND", "message": "Use `green field build` for new workflows."}] if command == "green design codegen" else []
+        finish(command, store.root, {"manifest": manifest}, artifacts={"generated": str(gen_abs), "working": str(work_abs) if copy_working else None, "jobs": str(work_abs / "jobs.ep") if copy_working else str(gen_abs / "jobs.ep")}, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
-        fail("green design codegen", None, exc, opts.human)
+        fail(command, None, exc, opts.human)
 
 
 def plan_timestamp() -> str:
     return utc_now().replace("-", "").replace(":", "").replace(".", "")
+
+
+@field_app.command("register")
+def field_register(
+    ctx: typer.Context,
+    job_name: str,
+    human_survey: str = typer.Option(..., "--human-survey"),
+) -> None:
+    """Register the remote Humanize survey created from a Green Jobs package."""
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        generated = store.state()["generated"].get(job_name)
+        if not generated:
+            raise NotFound("fielding job", job_name)
+        work_rel = Path(generated.get("copied_to") or generated["path"])
+        manifest_path = store.root / work_rel / "manifest.json"
+        if not manifest_path.exists():
+            raise NotFound("fielding manifest", str(manifest_path))
+        remote = {
+            "job_name": job_name,
+            "human_survey_uuid": human_survey,
+            "registered_at": utc_now(),
+            "manifest_hash": file_hash(manifest_path),
+        }
+        remote_path = store.root / work_rel / "remote.json"
+        write_json(remote_path, remote)
+        event = store.append_event("green field register", "fielding.registered", remote)
+        finish("green field register", store.root, {"remote": remote, "event": event}, artifacts={"remote": str(remote_path)}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green field register", None, exc, opts.human)
 
 
 def write_plan_artifact(store: Store, command: str, name: str, kind: str, params: dict, plan: dict) -> tuple[dict, Path]:
@@ -1534,7 +1614,9 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
         summary = design_task_summary(store, design)
         job = job_name or design
         name = f"field_{job}"
-        expected_interviews = len(agent_list_definition(require_agent_list_state(store, store.state()["generated"].get(job, {}).get("params", {}).get("agent_list")))["agents"]) if store.state()["generated"].get(job, {}).get("params", {}).get("agent_list") else 3
+        generated_params = store.state()["generated"].get(job, {}).get("params", {})
+        expected_interviews = len(agent_list_definition(require_agent_list_state(store, generated_params.get("agent_list")))["agents"]) if generated_params.get("agent_list") else 3
+        suggested_model = generated_params.get("model") or "gpt-5.4-mini"
         total_calls = expected_interviews * summary["n_tasks"]
         runtime_lower = max(30, int(total_calls * 0.1))
         runtime_upper = max(60, int(total_calls * 5))
@@ -1556,13 +1638,12 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
                 "cost_note": "Provider cost depends on the selected EDSL model and cache status.",
             },
             "commands": [
-                {"stage": "build", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--build-job", f"green_jobs/{job}/jobs.json"], "expected_outputs": [f"green_jobs/{job}/jobs.json"], "requires_user_approval": False},
-                {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", f"green_jobs/{job}/jobs.json"], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
-                {"stage": "execute", "cwd": ".", "argv": ["ep", "run", "--jobs", f"green_jobs/{job}/jobs.json", "--output", f"green_jobs/{job}/results/edsl_results.json"], "expected_outputs": [f"green_jobs/{job}/results/edsl_results.json"], "requires_user_approval": True},
-                {"stage": "normalize", "cwd": ".", "argv": ["python", f"green_jobs/{job}/run_survey.py", "--normalize-results", f"green_jobs/{job}/results/edsl_results.json", "--output", f"green_jobs/{job}/results/results.json"], "expected_outputs": [f"green_jobs/{job}/results/results.json"], "requires_user_approval": False},
-                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results/results.json", "--design", design, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
+                {"stage": "inspect", "cwd": ".", "argv": ["ep", "inspect", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False},
+                {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
+                {"stage": "execute", "cwd": ".", "argv": ["ep", "run", f"green_jobs/{job}/jobs.ep", "--model", suggested_model, "--output", f"green_jobs/{job}/results.ep"], "expected_outputs": [f"green_jobs/{job}/results.ep"], "requires_user_approval": True},
+                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results.ep", "--design", design, "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
             ],
-            "record_after": {"command": f"green data import-edsl green_jobs/{job}/results/results.json --design {design} --name field_run_1"},
+            "record_after": {"command": f"green data import-edsl green_jobs/{job}/results.ep --design {design} --job-name {job} --name field_run_1"},
         }
         progress(opts, "green plan field", "write", "Writing durable plan artifact.", name=name)
         event, abs_path = write_plan_artifact(store, "green plan field", name, "field", {"design": design, "job_name": job}, plan)
@@ -1797,7 +1878,13 @@ def data_import(ctx: typer.Context, file: Path, design: str = typer.Option(..., 
 
 
 @data_app.command("import-edsl")
-def data_import_edsl(ctx: typer.Context, results_file: Path, design: str = typer.Option(..., "--design"), name: str = typer.Option(..., "--name")) -> None:
+def data_import_edsl(
+    ctx: typer.Context,
+    results_file: Path,
+    design: str = typer.Option(..., "--design"),
+    name: str = typer.Option(..., "--name"),
+    job_name: str | None = typer.Option(None, "--job-name"),
+) -> None:
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
@@ -1809,22 +1896,36 @@ def data_import_edsl(ctx: typer.Context, results_file: Path, design: str = typer
             results_file = candidate if candidate.exists() else results_file
         if not results_file.exists():
             raise NotFound("results file", str(results_file))
-        raw = results_file.read_text(encoding="utf-8")
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise InvalidInput("EDSL results file must be JSON for this milestone.", {"path": str(results_file)}) from exc
+        native_ep = results_file.suffix == ".ep" or results_file.is_dir()
+        if native_ep:
+            resolved_job = job_name or design
+            generated = store.state()["generated"].get(resolved_job)
+            if not generated:
+                raise NotFound("fielding job", resolved_job)
+            package_root = store.root / Path(generated.get("copied_to") or generated["path"])
+            mapping_path = package_root / "question-map.json"
+            if not mapping_path.exists():
+                raise NotFound("fielding question map", str(mapping_path))
+            parsed = normalize_results(results_file, json.loads(mapping_path.read_text(encoding="utf-8")))
+            parsed.update({"design_hash": design_event["artifact_hash"], "source_results": str(results_file)})
+            raw = json.dumps(parsed, indent=2) + "\n"
+        else:
+            raw = results_file.read_text(encoding="utf-8")
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise InvalidInput("EDSL results must be a Results `.ep` package or legacy normalized JSON.", {"path": str(results_file)}) from exc
         observed_hash = parsed.get("design_hash")
         if observed_hash and observed_hash != design_event["artifact_hash"]:
             raise ValidationFailed(
                 "The EDSL results do not match the referenced design.",
                 {"expected": design_event["artifact_hash"], "observed": observed_hash},
-                "Re-run `green design codegen` for the design and field that generated script.",
+                "Import with the design used to build the fielding Jobs package.",
             )
         rel_dir = Path(".green") / "data" / name
         abs_dir = store.root / rel_dir
         abs_dir.mkdir(parents=True, exist_ok=True)
-        (abs_dir / "raw.jsonl").write_text(raw.rstrip() + "\n", encoding="utf-8")
+        (abs_dir / "normalized-source.json").write_text(raw.rstrip() + "\n", encoding="utf-8")
         responses = parsed.get("responses", [])
         respondent_ids = sorted({str(row.get("respondent_id")) for row in responses if isinstance(row, dict) and row.get("respondent_id")})
         write_table_payload(abs_dir / "responses.parquet", responses, artifact_kind="data", project=store.project(), schema="edsl-responses-v1", row_key="responses")
@@ -1857,6 +1958,8 @@ def data_import_edsl(ctx: typer.Context, results_file: Path, design: str = typer
             "n_agent_traits": len(agent_traits),
             "imported_at": utc_now(),
             "schema": "edsl-responses-v1",
+            "source_format": "results.ep" if native_ep else "legacy-json",
+            "fielding_job": job_name or design if native_ep else job_name,
             "artifact_hash": artifact_hash,
         }
         write_json(abs_dir / "meta.json", meta)
@@ -3200,6 +3303,7 @@ app.add_typer(reference_levels_app, name="reference-levels")
 app.add_typer(agent_list_app, name="agent-list")
 app.add_typer(agent_app, name="agent")
 app.add_typer(design_app, name="design")
+app.add_typer(field_app, name="field")
 app.add_typer(docs_app, name="docs")
 app.add_typer(workflow_app, name="workflow")
 app.add_typer(plan_app, name="plan")

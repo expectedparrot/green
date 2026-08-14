@@ -10,7 +10,7 @@ green dimension add price --type categorical --ordered
 green level add price 799 999 1199
 green validate
 green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
-green design codegen main --job-name main
+green field build --design main --job-name main
 green plan field --design main --job-name main
 ```
 

@@ -15,7 +15,11 @@ green stores a project as an event log plus derived artifacts.
     meta.json
   generated/<generation>/
     manifest.json
-    run_survey.py
+    survey.ep/
+    agent_list.ep/
+    jobs.ep/
+    question-map.json
+    humanize-schema.json
     design_payload.json
   data/<name>/
     responses.parquet
@@ -36,8 +40,10 @@ green stores a project as an event log plus derived artifacts.
 Generated working copies live outside `.green/`:
 
 ```text
-green_jobs/<job-name>/run_survey.py
-green_jobs/<job-name>/design_payload.json
+green_jobs/<job-name>/survey.ep/
+green_jobs/<job-name>/agent_list.ep/
+green_jobs/<job-name>/jobs.ep/
+green_jobs/<job-name>/manifest.json
 ```
 
 ## Events

@@ -325,11 +325,12 @@ each step in the early phases):
    choice-task design. (Before this: confirm tasks-per-respondent and
    alternatives-per-task with the user; defaults of 12 and 3 are
    reasonable.)
-5. `green design codegen <design>` — emit EDSL fielding code under
-   `green_jobs/<design>/`. (Before this: elicit population — model,
+5. `green field build --design <design>` — build native Survey,
+   AgentList, and Jobs `.ep` packages under `green_jobs/<design>/`.
+   (Before this: elicit population — model,
    humans, or import.)
-6. Run the survey externally (`python run_survey.py` for LLM agents, or
-   `--humanize` for a Coop URL).
+6. Inspect the Jobs package, then use `ep run` for model respondents or
+   `ep humanize` for people after approval.
 7. `green data import-edsl <results-file> --design <design> --name
    <data>` — bring results back into the project.
 8. `green data quality <data>` — sanity-check the import.
@@ -438,11 +439,12 @@ green --project-dir ~/laptop-study level add screen 13in 15in 17in
 green --project-dir ~/laptop-study validate
 green --project-dir ~/laptop-study design generate --name main \
   --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
-green --project-dir ~/laptop-study design codegen main --job-name main \
-  --model gpt-5.4-mini
-cd ~/laptop-study/green_jobs/main && python run_survey.py
+green --project-dir ~/laptop-study field build --design main --job-name main
+ep inspect ~/laptop-study/green_jobs/main/jobs.ep
+ep run ~/laptop-study/green_jobs/main/jobs.ep --model gpt-5.4-mini \
+  --output ~/laptop-study/green_jobs/main/results.ep
 green --project-dir ~/laptop-study data import-edsl \
-  green_jobs/main/results/results.json --design main --name field_run_1
+  green_jobs/main/results.ep --design main --job-name main --name field_run_1
 green --project-dir ~/laptop-study estimate mnl \
   --data field_run_1 --name mnl_main
 green --project-dir ~/laptop-study report partworths mnl_main
@@ -502,7 +504,7 @@ For full options, run `green <subcommand> --help`.
 | **Workflow** | `guide`, `next` (canonical); `workflow phase`, `workflow checklist` (inspection) |
 | **Definition** | `dimension add/list/remove`, `level add/list/rename/remove`, `option none --enable/--disable`, `prohibit add/list/remove`, `constraint add/list/remove`, `interaction add/list/remove`, `reference-levels set` |
 | **Agents** | `agent-list create/list/show/clone/delete`, `agent add/remove` |
-| **Design + fielding** | `design generate/inspect/validate/codegen/delete`, `plan field`, `simulate stub` |
+| **Design + fielding** | `design generate/inspect/validate/delete`, `field build/register`, `plan field`, `simulate stub` |
 | **Data** | `data import`, `data import-edsl`, `data quality` (blocking gate), `data export`, `data delete` |
 | **Estimation** | `plan estimate`, `estimate mnl/hb/latent-class/diagnose/delete` (`--missing-choice-policy drop-task` is explicit) |
 | **Reports** | `report partworths/importance/wtp/segments/save/list/delete`, `validate --require-report` |
@@ -520,9 +522,9 @@ For full options, run `green <subcommand> --help`.
 - **`--classes auto` for latent-class can pick more classes than are
   interpretable.** Always run `report segments` and sanity-check before
   reporting.
-- **`design codegen` writes inspectable code; the canonical state stays
-  in `.green/`.** Editing `green_jobs/<name>/` directly will be
-  overwritten on the next codegen.
+- **`field build` writes inspectable, git-backed `.ep` packages; the
+  canonical state stays in `.green/`.** Editing `green_jobs/<name>/`
+  directly will be overwritten only with explicit `--replace-generated`.
 - **After any external fielding run, `data import-edsl` first.** The
   import step normalizes schema and runs quality checks; estimation
   errors before import are usually really import errors.

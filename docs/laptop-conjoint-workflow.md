@@ -62,32 +62,29 @@ green --project-dir "$PROJECT" design generate \
 green --project-dir "$PROJECT" design inspect main
 green --project-dir "$PROJECT" design validate main
 
-green --project-dir "$PROJECT" design codegen main \
-  --job-name main \
-  --agent-list panel \
-  --model gpt-5.4-mini
+green --project-dir "$PROJECT" field build --design main \
+  --job-name main --agent-list panel
 ```
 
-## 5. Smoke Test The Generated Job
+## 5. Inspect And Price The Jobs Package
 
 ```bash
-cd "$PROJECT/green_jobs/main"
-python run_survey.py --dry-run
-cd "$PROJECT"
-green data import-edsl green_jobs/main/results/results.json --design main --name dry_run
-green data quality dry_run
+ep inspect "$PROJECT/green_jobs/main/jobs.ep"
+ep jobs cost "$PROJECT/green_jobs/main/jobs.ep"
+green --project-dir "$PROJECT" plan field --design main --job-name main
 ```
 
-The dry run validates the import path without calling EDSL models.
+These checks do not execute model calls. Review the package and fielding plan
+before approving execution.
 
 ## 6. Run Real EDSL Fielding
 
 ```bash
-cd "$PROJECT/green_jobs/main"
-python run_survey.py
-cd "$PROJECT"
-green data import-edsl green_jobs/main/results/results.json --design main --name field_run_1
-green data quality field_run_1
+ep run "$PROJECT/green_jobs/main/jobs.ep" --model gpt-5.4-mini \
+  --output "$PROJECT/green_jobs/main/results.ep"
+green --project-dir "$PROJECT" data import-edsl green_jobs/main/results.ep \
+  --design main --job-name main --name field_run_1
+green --project-dir "$PROJECT" data quality field_run_1
 ```
 
 The imported data includes normalized CBC response rows and any agent traits from the generated agent list.

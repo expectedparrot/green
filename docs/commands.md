@@ -31,7 +31,7 @@ green diff seq:A seq:B
 green version
 ```
 
-`init --description` stores a one-line description of the study subject (e.g. "AI interview add-ons for a survey platform"). The description is threaded into the fielding prompt emitted by `design codegen`, so model agents and humanize respondents see the right study context. Use `project describe` to set or update the description after init.
+`init --description` stores a one-line description of the study subject (e.g. "AI interview add-ons for a survey platform"). The description is threaded into the Survey built by `field build`, so model agents and Humanize respondents see the right study context. Use `project describe` to set or update the description after init.
 
 `init` also emits an `INIT_IN_CODE_DIR` warning if the target directory contains source files (e.g. `.py`, `.ts`), to catch accidental inits inside package source trees.
 
@@ -63,7 +63,7 @@ green dimension remove <name>
 
 Continuous dimensions support `--utility linear` and `--utility partworth`. Linear dimensions use evenly spaced candidates unless `--candidate-values` is provided.
 
-`--label` attaches a human-readable display label used by `design codegen` to render fielding prompts (e.g. `"Manufacturer: Dell"` instead of `"brand=Dell"`). `dimension set-ordered` flips an existing categorical to/from ordered without remove+re-add.
+`--label` attaches a human-readable display label used by `field build` to render fielding prompts (e.g. `"Manufacturer: Dell"` instead of `"brand=Dell"`). `dimension set-ordered` flips an existing categorical to/from ordered without remove+re-add.
 
 ```bash
 green level add brand Dell Apple Lenovo
@@ -73,7 +73,7 @@ green level rename brand Apple Mac
 green level remove brand Lenovo
 ```
 
-`level add` is only valid for continuous dimensions when the dimension uses `--utility partworth`. `level label` attaches a display label used in codegen output. When a continuous dimension has `--unit USD`, values render with currency formatting (e.g. `"$2.88"`); other units render as `"2.88 unit"`.
+`level add` is only valid for continuous dimensions when the dimension uses `--utility partworth`. `level label` attaches a display label used in fielding packages. When a continuous dimension has `--unit USD`, values render with currency formatting (e.g. `"$2.88"`); other units render as `"2.88 unit"`.
 
 ## Design Rules
 
@@ -117,13 +117,13 @@ Each agent gets a short respondent id (auto-generated as `r001`, `r002`, …) us
 
 Imported EDSL runs extract agent traits to `.green/data/<name>/agent_traits.parquet`. The full `persona` text is preserved as a trait there (available for segmentation) without being duplicated as a separate column.
 
-## Design And Codegen
+## Design And Fielding Packages
 
 ```bash
 green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
 green design inspect main
 green design validate main
-green design codegen main --job-name main --agent-list panel --model gpt-5.4-mini
+green field build --design main --job-name main --agent-list panel
 green design delete main --force
 ```
 
@@ -137,14 +137,14 @@ Generated jobs live under both `.green/generated/<generation>/` and, by default,
 green plan field --design main --job-name main
 green simulate stub --design main --name stub --seed 1 --respondents 3
 green data import responses.json --design main --name field
-green data import-edsl green_jobs/main/results/results.json --design main --name field_run_1
+green data import-edsl green_jobs/main/results.ep --design main --job-name main --name field_run_1
 green data quality field_run_1
 green data export field_run_1 --format csv
 green data export field_run_1 --format parquet
 green data delete field_run_1 --force
 ```
 
-`data import` expects normalized response rows. `data import-edsl` expects the envelope written by generated `run_survey.py`.
+`data import` expects normalized response rows. `data import-edsl` accepts a native EDSL Results `.ep` package and uses the fielding job's question map to normalize choices. Legacy normalized JSON remains accepted for compatibility.
 
 ## Estimation
 

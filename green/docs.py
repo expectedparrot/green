@@ -8,7 +8,7 @@ DOCS: dict[str, dict] = {
     "getting-started": {"title": "Getting Started", "summary": "First generic conjoint workflow.", "file": "getting-started.md"},
     "workflow": {"title": "Workflow", "summary": "Phases, approval gates, and next commands.", "file": "workflow.md"},
     "study-types": {"title": "Study Types", "summary": "Supported study types and current milestone scope.", "file": "study-types.md"},
-    "codegen": {"title": "Code Generation", "summary": "Generated EDSL files, manifests, plans, and import flow.", "file": "codegen.md"},
+    "codegen": {"title": "Expected Parrot Fielding", "summary": "Native `.ep` packages, manifests, Humanize, plans, and Results registration.", "file": "codegen.md"},
     "schemas": {"title": "Schemas", "summary": "Event, design, and response artifact schemas.", "file": "schemas.md"},
     "troubleshooting": {"title": "Troubleshooting", "summary": "Error codes and recovery hints.", "file": "troubleshooting.md"},
 }

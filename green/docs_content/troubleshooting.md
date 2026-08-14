@@ -51,7 +51,7 @@ green validate --require-report partworths --require-report importance --require
 When fielding with EDSL model agents, inspect the first MNL fit before trusting the result. Typical failure modes:
 
 - One dimension has `importance ≈ 1.0` and every other dimension `≈ 0`: agents are lexicographically sorting on the most "feature-rich-sounding" attribute and ignoring tradeoffs. Cut the dominating attribute, strengthen the prompt with `green init --description`, or attach human labels via `dimension label` / `level label` to disambiguate.
-- Modality or categorical dimensions show near-uniform choice frequencies when cross-tabulated with prices: agents aren't engaging with price. Try a more capable model in `design codegen --model` or run a humanize pass with real respondents.
+- Modality or categorical dimensions show near-uniform choice frequencies when cross-tabulated with prices: agents aren't engaging with price. Run the Jobs package with a more capable `ep run --model`, or use Humanize with real respondents.
 - `agent-traits.parquet` is missing: only EDSL imports populate traits. Stub data has none.
 
 Re-fielding is cheap — the EDSL cache usually makes the second run substantially faster than the first.

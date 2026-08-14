@@ -62,12 +62,13 @@ def required_report_kinds(state: dict) -> list[str]:
 
 def counts(store: Store | None) -> dict:
     if store is None or not store.exists():
-        return {"dimensions": 0, "designs": 0, "generated": 0, "plans": 0, "agent_lists": 0, "data": 0, "models": 0, "markets": 0, "reports": 0}
+        return {"dimensions": 0, "designs": 0, "generated": 0, "fieldings": 0, "plans": 0, "agent_lists": 0, "data": 0, "models": 0, "markets": 0, "reports": 0}
     state = store.state()
     return {
         "dimensions": len(state["dimensions"]),
         "designs": len(state["designs"]),
         "generated": len(state["generated"]),
+        "fieldings": len(state.get("fieldings", {})),
         "plans": len(state["plans"]),
         "agent_lists": len(state["agent_lists"]),
         "data": len(state["data"]),
@@ -121,17 +122,13 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
     if phase == "awaiting-fielding" and generated:
         generated_item = generated[job_name]
         work_dir = generated_item.get("copied_to") or f"green_jobs/{job_name}"
-        results_path = Path(work_dir) / "results" / "results.json"
-        raw_results_path = Path(work_dir) / "results" / "edsl_results.json"
-        jobs_path = Path(work_dir) / "jobs.json"
+        results_path = Path(work_dir) / "results.ep"
+        jobs_path = Path(work_dir) / "jobs.ep"
+        suggested_model = (generated_item.get("params") or {}).get("model") or "gpt-5.4-mini"
         if store and (store.root / results_path).exists():
-            return [_bind_step(_step("Import completed fielding results", f"green data import-edsl {results_path} --design {design_name} --name field_run_1", "Bring the completed EDSL run back into Green."), store)]
-        if store and (store.root / raw_results_path).exists():
-            return [_bind_step(_step("Normalize EDSL results", f"python {work_dir}/run_survey.py --normalize-results {raw_results_path} --output {results_path}", "Convert the native EDSL Results artifact into Green's design-bound response contract."), store)]
+            return [_bind_step(_step("Register completed fielding results", f"green data import-edsl {results_path} --design {design_name} --job-name {job_name} --name field_run_1", "Register and normalize the native Results package in Green."), store)]
         if plans:
-            if store and not (store.root / jobs_path).exists():
-                return [_bind_step(_step("Build EDSL job artifact", f"python {work_dir}/run_survey.py --build-job {jobs_path}", "Materialize the inspectable EDSL Jobs JSON without making model calls."), store)]
-            return [_bind_step(_step("Run approved EDSL fielding job", f"ep run --jobs {jobs_path} --output {raw_results_path}", "Execute the inspected EDSL job described by the approved fielding plan.", kind="external_run", requires_user_approval=True), store)]
+            return [_bind_step(_step("Run approved EDSL fielding job", f"ep run {jobs_path} --model {suggested_model} --output {results_path}", "Execute the inspected EDSL Jobs package described by the approved fielding plan.", kind="external_run", requires_user_approval=True), store)]
         return [_bind_step(_step("Review fielding plan", f"green plan field --design {design_name} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command."), store)]
 
     required_reports = required_report_kinds(state)
@@ -158,7 +155,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
             _step("Add first respondent", f"green agent add {agent_list_name} --persona 'Target respondent' --trait segment=general", "Populate the existing agent list; customize the persona and traits for the target population.", kind="user_input")
         ],
         "fielding-ready": [
-            _step("Generate EDSL job", f"green design codegen {design_name} --job-name {design_name} --agent-list {agent_list_name}", "Create an inspectable EDSL fielding job and handoff manifest.")
+            _step("Build EDSL packages", f"green field build --design {design_name} --job-name {design_name} --agent-list {agent_list_name}", "Create inspectable Survey, AgentList, and Jobs packages with a handoff manifest.")
         ],
         "invalid-design": [
             _step("Regenerate identifiable design", f"green design generate --name {latest_design_name}_redesign --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 43", "Current choice sets are rank deficient or lack within-task variation; create a new deterministic grouping before fielding.")
@@ -189,8 +186,8 @@ def checklist(phase: str) -> list[str]:
         "definition-incomplete": ["Resolve validation issues.", "Run `green validate`."],
         "agents-empty": ["Create the respondent agent list before adding agents."],
         "agents-populate": ["Add target respondent personas and traits to the existing list."],
-        "design-ready": ["Generate a design.", "Inspect and validate the design.", "Generate fielding code."],
-        "fielding-ready": ["Run `green design codegen`.", "Inspect generated files.", "Run `green plan field`."],
+        "design-ready": ["Generate a design.", "Inspect and validate the design.", "Build native fielding packages."],
+        "fielding-ready": ["Run `green field build`.", "Inspect the generated `.ep` packages.", "Run `green plan field`."],
         "invalid-design": ["Do not field or estimate this design.", "Regenerate choice sets and inspect identifiability diagnostics."],
         "awaiting-fielding": ["Get user approval for the plan.", "Run generated fielding command.", "Import results."],
         "data-quality": ["Run the canonical data-quality gate.", "Do not estimate until it passes."],

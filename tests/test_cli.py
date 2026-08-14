@@ -20,6 +20,23 @@ def payload(result):
     return json.loads(result.output)
 
 
+def write_results_ep(path: Path, answers_by_agent: dict[str, dict], traits_by_agent: dict[str, dict] | None = None) -> None:
+    from edsl import Agent, Model, Results, Scenario, Survey
+    from edsl.results import Result
+
+    rows = [
+        Result(
+            agent=Agent(name=agent_id, traits={"green_respondent_id": agent_id, **(traits_by_agent or {}).get(agent_id, {})}),
+            scenario=Scenario({}),
+            model=Model("test"),
+            iteration=0,
+            answer=answers,
+        )
+        for agent_id, answers in answers_by_agent.items()
+    ]
+    Results(survey=Survey([]), data=rows).git.save(path)
+
+
 def test_docs_list_is_json():
     data = payload(runner.invoke(app, ["docs", "list"]))
     topics = {topic["topic"] for topic in data["data"]["topics"]}
@@ -59,23 +76,15 @@ def test_codegen_exposes_ep_handoff_contract(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    generated = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
+    generated = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
     handoff = generated["data"]["manifest"]["handoff"]
-    assert handoff["protocol"] == "green-edsl-handoff-v1"
-    assert handoff["build"]["argv"][-2:] == ["--build-job", "green_jobs/main/jobs.json"]
-    assert handoff["execute"]["argv"][:3] == ["ep", "run", "--jobs"]
+    assert handoff["protocol"] == "green-edsl-handoff-v2"
+    assert handoff["inspect"]["argv"] == ["ep", "inspect", "green_jobs/main/jobs.ep"]
+    assert handoff["execute"]["argv"][:2] == ["ep", "run"]
     assert handoff["execute"]["requires_user_approval"] is True
-
-    jobs_path = project / "green_jobs" / "main" / "jobs.json"
-    built = subprocess.run(
-        ["python", str(project / "green_jobs" / "main" / "run_survey.py"), "--build-job", str(jobs_path)],
-        cwd=project,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert built.returncode == 0, built.stderr + built.stdout
-    assert "survey" in json.loads(jobs_path.read_text())
+    from edsl import Jobs, Survey
+    assert isinstance(Jobs.git.load(project / "green_jobs/main/jobs.ep"), Jobs)
+    assert isinstance(Survey.git.load(project / "green_jobs/main/survey.ep"), Survey)
 
     next_data = payload(runner.invoke(app, ["--project-dir", str(project), "next"]))
     assert next_data["data"]["action"]["argv"][-6:] == ["plan", "field", "--design", "main", "--job-name", "main"]
@@ -172,24 +181,20 @@ def test_green_next_drives_complete_local_contract_without_help_probes(tmp_path)
     assert plan_action["phase"] == "awaiting-fielding"
     plan = run_green_action(plan_action)
     stages = {item["stage"]: item for item in plan["data"]["plan"]["commands"]}
-    assert stages["cost"]["argv"] == ["ep", "jobs", "cost", "green_jobs/main/jobs.json"]
+    assert stages["cost"]["argv"] == ["ep", "jobs", "cost", "green_jobs/main/jobs.ep"]
     assert stages["execute"]["requires_user_approval"] is True
     assert stages["import"]["argv"][:3] == ["green", "--project-dir", str(project.resolve())]
 
-    build_action = next_action()["recommended"]
-    assert build_action["label"] == "Build EDSL job artifact"
-    built = subprocess.run(build_action["argv"], cwd=build_action["cwd"], text=True, capture_output=True, check=False)
-    assert built.returncode == 0, built.stderr + built.stdout
-
     paid_action = next_action()["recommended"]
-    assert paid_action["argv"][:3] == ["ep", "run", "--jobs"]
+    assert paid_action["argv"][:2] == ["ep", "run"]
     assert paid_action["requires_user_approval"] is True
     assert paid_action["may_spend_money"] is True
 
-    # Exercise the same generated adapter locally without paid model execution.
-    dry = subprocess.run(["python", "run_survey.py", "--dry-run"], cwd=project / "green_jobs" / "main", text=True, capture_output=True, check=False)
-    assert dry.returncode == 0, dry.stderr + dry.stdout
-    assert next_action()["recommended"]["label"] == "Import completed fielding results"
+    # Supply a native Results package without executing the paid action.
+    mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
+    answers = {name: task["options"][0]["label"] for name, task in mapping.items()}
+    write_results_ep(project / "green_jobs/main/results.ep", {"r001": answers})
+    assert next_action()["recommended"]["label"] == "Register completed fielding results"
     run_green_action(next_action())
     assert next_action()["phase"] == "data-quality"
     run_green_action(next_action())
@@ -605,14 +610,13 @@ def test_option_none_design_and_codegen(tmp_path):
     assert len(none_rows) == 1
     assert none_rows[0]["brand"] is None
 
-    codegen = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
-    script = project / "green_jobs" / "main" / "run_survey.py"
-    assert codegen["artifacts"]["working"].endswith("green_jobs/main")
-    assert "None of these" in script.read_text(encoding="utf-8")
-    py_compile.compile(str(script), doraise=True)
-    completed = subprocess.run(["python", "run_survey.py", "--dry-run"], cwd=project / "green_jobs" / "main", text=True, capture_output=True, check=False)
-    assert completed.returncode == 0, completed.stderr
-    imported = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", "green_jobs/main/results/results.json", "--design", "main", "--name", "field_run"]))
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    assert built["artifacts"]["working"].endswith("green_jobs/main")
+    mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
+    assert any(option["label"] == "None of these" for task in mapping.values() for option in task["options"])
+    answers = {name: task["options"][0]["label"] for name, task in mapping.items()}
+    write_results_ep(project / "green_jobs/main/results.ep", {"r001": answers, "r002": answers, "r003": answers})
+    imported = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-edsl", "green_jobs/main/results.ep", "--design", "main", "--job-name", "main", "--name", "field_run"]))
     assert imported["data"]["data"]["n_response_rows"] == 9
     quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "field_run"]))
     assert quality["data"]["valid"] is True
@@ -870,46 +874,22 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
     imported_stub = payload(runner.invoke(app, ["--project-dir", str(project), "data", "import", "normalized.json", "--design", "main", "--name", "normalized_run"]))
     assert imported_stub["data"]["data"]["n_response_rows"] == stub["data"]["data"]["n_response_rows"]
 
-    codegen = payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main", "--agent-list", "panel"]))
-    assert codegen["artifacts"]["working"].endswith("green_jobs/main")
-    assert codegen["data"]["manifest"]["agent_list"]["name"] == "panel"
-    script = project / "green_jobs" / "main" / "run_survey.py"
-    assert script.exists()
-    text = script.read_text(encoding="utf-8")
-    assert "from edsl import QuestionMultipleChoice, Survey" in text
-    assert "DESIGN_PAYLOAD_HASH" in text
-    assert "import textwrap" in text
-    assert "--humanize" in text
-    assert "scenario_list_method=args.human_scenario_method" in text
-    assert codegen["data"]["manifest"]["humanize"]["argv"] == ["python", "run_survey.py", "--humanize"]
-    py_compile.compile(str(script), doraise=True)
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main", "--agent-list", "panel"]))
+    assert built["artifacts"]["working"].endswith("green_jobs/main")
+    assert built["data"]["manifest"]["agent_list"]["name"] == "panel"
+    from edsl import AgentList, Jobs, Survey
+    assert isinstance(Survey.git.load(project / "green_jobs/main/survey.ep"), Survey)
+    assert isinstance(AgentList.git.load(project / "green_jobs/main/agent_list.ep"), AgentList)
+    assert isinstance(Jobs.git.load(project / "green_jobs/main/jobs.ep"), Jobs)
+    assert built["data"]["manifest"]["humanize"]["create"]["argv"][:3] == ["ep", "humanize", "create"]
 
-    completed = subprocess.run(
-        ["python", "run_survey.py", "--dry-run"],
-        cwd=project / "green_jobs" / "main",
-        text=True,
-        capture_output=True,
-        check=False,
+    mapping = json.loads((project / "green_jobs/main/question-map.json").read_text())
+    answers = {name: task["options"][0]["label"] for name, task in mapping.items()}
+    write_results_ep(
+        project / "green_jobs/main/results.ep",
+        {"r001": answers, "r002": answers},
+        {"r001": {"persona": "budget_buyer", "segment": "budget"}, "r002": {"persona": "power_user", "segment": "performance"}},
     )
-    assert completed.returncode == 0, completed.stderr
-    results_path = project / "green_jobs" / "main" / "results" / "results.json"
-    results = json.loads(results_path.read_text(encoding="utf-8"))
-    assert results["dry_run"] is True
-    assert results["design_hash"] == design["data"]["design"]["artifact_hash"]
-    assert results["responses"]
-    humanized = subprocess.run(
-        ["python", "run_survey.py", "--humanize-dry-run", "--human-survey-name", "Laptop conjoint"],
-        cwd=project / "green_jobs" / "main",
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert humanized.returncode == 0, humanized.stderr
-    human_survey_path = project / "green_jobs" / "main" / "results" / "human_survey.json"
-    human_survey = json.loads(human_survey_path.read_text(encoding="utf-8"))
-    assert human_survey["dry_run"] is True
-    assert human_survey["scenario_list_method"] == "ordered"
-    assert human_survey["human_survey"]["respondent_url"].endswith("/dry-run")
 
     plan = payload(runner.invoke(app, ["--project-dir", str(project), "plan", "field", "--design", "main", "--job-name", "main"]))
     assert plan["data"]["plan"]["requires_user_approval"] is True
@@ -927,8 +907,10 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
                 str(project),
                 "data",
                 "import-edsl",
-                "green_jobs/main/results/results.json",
+                "green_jobs/main/results.ep",
                 "--design",
+                "main",
+                "--job-name",
                 "main",
                 "--name",
                 "field_run_1",
@@ -1102,7 +1084,7 @@ def test_agent_add_batch_bulk_loads_panel(tmp_path):
     assert len(shown["data"]["agent_list"]["agents"]) == 3
 
 
-def test_codegen_threads_description_and_labels_into_script(tmp_path):
+def test_field_build_threads_description_and_labels_into_survey(tmp_path):
     project = tmp_path / "study"
     payload(runner.invoke(app, ["--project-dir", str(project), "init", "--description", "custom study focus"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical", "--label", "Manufacturer"]))
@@ -1110,12 +1092,14 @@ def test_codegen_threads_description_and_labels_into_script(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "d", "Dell Computers"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "label", "brand", "h", "HP Inc."]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "main", "--job-name", "main"]))
-    script = (project / "green_jobs" / "main" / "run_survey.py").read_text()
-    assert "custom study focus" in script
-    assert "laptop" not in script  # old hardcoded default must be gone
-    assert "Manufacturer" in script
-    assert "Dell Computers" in script
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "main", "--job-name", "main"]))
+    from edsl import Survey
+    survey = Survey.git.load(project / "green_jobs/main/survey.ep")
+    serialized = json.dumps(survey.to_dict())
+    assert "custom study focus" in serialized
+    assert "laptop" not in serialized
+    assert "Manufacturer" in serialized
+    assert "Dell Computers" in serialized
 
 
 def test_simulate_market_interpolates_continuous_off_grid():
@@ -1222,22 +1206,17 @@ def test_segments_report_uses_mnl_by_default(tmp_path):
     assert cc["data"]["method"] == "choice-counts"
 
 
-def test_codegen_formats_usd_with_dollar_sign(tmp_path):
+def test_field_build_formats_usd_with_dollar_sign(tmp_path):
     project = tmp_path / "study"
     payload(runner.invoke(app, ["--project-dir", str(project), "init", "--description", "pricing"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1:5", "--unit", "USD", "--grid-count", "3", "--label", "Price"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "m", "--method", "full-factorial", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "42"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "design", "codegen", "m", "--job-name", "m"]))
-    script = (project / "green_jobs" / "m" / "run_survey.py").read_text()
-    # Run the rendered option_label to confirm
-    import importlib.util, sys
-    path = project / "green_jobs" / "m" / "run_survey.py"
-    spec = importlib.util.spec_from_file_location("gen_usd", path)
-    mod = importlib.util.module_from_spec(spec); sys.modules["gen_usd"] = mod; spec.loader.exec_module(mod)
-    label = mod._format_value("price", 3.0)
-    assert label == "$3.00"
+    payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "m", "--job-name", "m"]))
+    mapping = json.loads((project / "green_jobs/m/question-map.json").read_text())
+    labels = [option["label"] for task in mapping.values() for option in task["options"]]
+    assert any("$3.00" in label for label in labels)
 
 
 def test_plan_field_returns_runtime_range(tmp_path):

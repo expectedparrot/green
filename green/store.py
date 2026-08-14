@@ -229,6 +229,7 @@ class Store:
             "reference_levels": {},
             "designs": {},
             "generated": {},
+            "fieldings": {},
             "plans": {},
             "agent_lists": {},
             "data": {},
@@ -323,6 +324,8 @@ class Store:
             state["designs"][payload["name"]] = payload
         elif typ == "code.generated":
             state["generated"][payload["name"]] = payload
+        elif typ == "fielding.registered":
+            state["fieldings"][payload["job_name"]] = payload
         elif typ == "plan.created":
             state["plans"][payload["name"]] = payload
         elif typ == "agent-list.created":

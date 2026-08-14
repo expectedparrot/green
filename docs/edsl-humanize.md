@@ -1,105 +1,37 @@
-# EDSL And Humanize Fielding
+# EDSL and Humanize fielding
 
-green-generated EDSL jobs support two fielding modes:
-
-- model-agent fielding through EDSL `Survey.by(...).run()`
-- human fielding through EDSL/Coop `.humanize()`
-
-Both are generated in `green_jobs/<job-name>/run_survey.py`.
-
-## Model-Agent Fielding
+Green builds native Expected Parrot packages; `ep` owns execution and Humanize.
 
 ```bash
-green design codegen main --job-name main --agent-list panel --model gpt-5.4-mini
-cd green_jobs/main
-python run_survey.py
+green field build --design main --job-name main --agent-list panel
+ep inspect green_jobs/main/jobs.ep
 ```
 
-The script writes:
-
-```text
-green_jobs/main/results/results.json
-```
-
-Import it:
+For model respondents, estimate cost and obtain approval before execution:
 
 ```bash
-green data import-edsl green_jobs/main/results/results.json --design main --name field_run_1
+ep jobs cost green_jobs/main/jobs.ep
+green plan field --design main --job-name main
+ep run green_jobs/main/jobs.ep --model <model> \
+  --output green_jobs/main/results.ep
 ```
 
-## Human Fielding
+For human respondents, preview before creating the external survey:
 
 ```bash
-cd green_jobs/main
-python run_survey.py --humanize --human-survey-name "Laptop conjoint"
+ep humanize preview --survey green_jobs/main/survey.ep
+ep humanize create --jobs green_jobs/main/jobs.ep \
+  --schema green_jobs/main/humanize-schema.json --name "Laptop conjoint"
+green field register main --human-survey <uuid>
 ```
 
-The script writes:
-
-```text
-green_jobs/main/results/human_survey.json
-```
-
-That file contains a `human_survey` object with fields returned by EDSL/Coop, including:
-
-- `respondent_url`
-- `admin_url`
-- `uuid`
-- `survey_uuid`
-- `scenario_list_uuid`
-
-## Why Humanize Uses Scenarios
-
-The generated model-agent job creates one EDSL question per conjoint task. Humanize mode instead creates:
-
-- one templated EDSL multiple-choice question
-- one EDSL scenario per conjoint task
-
-Each scenario contains:
-
-- `version`
-- `task_id`
-- `question_text`
-- `question_options`
-- `label_to_alternative_id`
-
-The default scenario method is:
+Retrieve Humanize responses and register the typed Results package:
 
 ```bash
---human-scenario-method ordered
+ep humanize responses <uuid> --output green_jobs/main/results.ep
+green data import-edsl green_jobs/main/results.ep \
+  --design main --job-name main --name human_field_run_1
 ```
 
-EDSL/Coop also supports `randomize`, `loop`, and `single_scenario` where appropriate.
-
-## Local Humanize Smoke Test
-
-Use this before calling Coop:
-
-```bash
-cd green_jobs/main
-python run_survey.py --humanize-dry-run --human-survey-name "Laptop conjoint"
-```
-
-This writes deterministic metadata with fake URLs under `results/human_survey.json`.
-
-## Humanize Options
-
-```bash
-python run_survey.py --humanize \
-  --human-survey-name "Laptop conjoint" \
-  --human-survey-description "Laptop purchase preference study" \
-  --human-survey-visibility private \
-  --human-scenario-method ordered
-```
-
-Optional alias and visibility fields:
-
-```bash
---human-survey-alias laptop-conjoint
---human-scenario-alias laptop-conjoint-scenarios
---human-scenario-visibility private|public|unlisted
-```
-
-## Importing Human Responses
-
-The current green importer handles generated EDSL result envelopes from `run_survey.py`. Humanize response retrieval from Coop is the next integration step; for now, `human_survey.json` records the survey identifiers needed to fetch responses through EDSL/Coop.
+The manifest in `green_jobs/main/manifest.json` records these exact commands,
+the design hash, EDSL package commits, and the question-to-design mapping.

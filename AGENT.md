@@ -57,7 +57,7 @@ Common commands:
 ```bash
 green agent-list create panel
 green agent add panel --persona <persona> --trait segment=<segment>
-green design codegen main --agent-list panel --job-name main
+green field build --design main --agent-list panel --job-name main
 ```
 
 ### 3. Choose the method
@@ -120,11 +120,11 @@ Common commands:
 ```bash
 green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
 green design inspect main
-green design codegen main --job-name main --model gpt-5.4-mini
+green field build --design main --job-name main --agent-list panel
 green plan field --design main --job-name main
-python green_jobs/main/run_survey.py --dry-run
-python green_jobs/main/run_survey.py --humanize --human-survey-name "<name>"
-green data import-edsl green_jobs/main/results/results.json --design main --name field_run_1
+ep inspect green_jobs/main/jobs.ep
+ep humanize preview --survey green_jobs/main/survey.ep
+green data import-edsl green_jobs/main/results.ep --design main --job-name main --name field_run_1
 ```
 
 ### 6. Estimate and analyze

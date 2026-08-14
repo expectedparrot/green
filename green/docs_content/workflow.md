@@ -8,8 +8,8 @@ green infers workflow phase from files and events rather than stored phase metad
 - `agents-empty` / `agents-populate`: create and populate the respondent list.
 - `design-ready`: run `green design generate`.
 - `invalid-design`: regenerate because requested effects are not estimable.
-- `fielding-ready`: run `green design codegen`.
-- `awaiting-fielding`: run `green plan field`, get approval, run generated code, import results.
+- `fielding-ready`: run `green field build`.
+- `awaiting-fielding`: run `green plan field`, get approval, execute the Jobs package, and import Results.
 - `data-quality`: persist the blocking quality check.
 - `data-invalid`: correct/re-import data or record an explicit exclusion policy.
 - `data-ready`: estimate the validated data.
@@ -25,10 +25,10 @@ Never use `--force` without user approval. Do not run fielding or expensive esti
 Run `green next` after every stage. During fielding it advances through four
 explicit boundaries:
 
-1. Build inspectable `jobs.json` locally.
+1. Inspect the already-built `jobs.ep` package locally.
 2. Ask the user to approve the fielding plan.
 3. Hand the job to `ep run` for EDSL execution.
-4. Normalize and import the returned Results artifact.
+4. Register and normalize the returned Results `.ep` artifact.
 
 Every recommended action contains a copy/paste-safe command, exact `argv`, an
 absolute `cwd`, blockers, the expected state transition, and explicit
