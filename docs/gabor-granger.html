@@ -1,24 +1,190 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green Gabor-Granger pricing tutorial."><title>Green | Gabor-Granger tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main>
-<p class="kicker">Green · worked pricing study</p><h1>Find a defensible price with Gabor-Granger.</h1><p class="lede">Define a product and price ladder, build inspectable EDSL questions, then turn yes/no purchase intent into demand and revenue curves.</p>
-<h2>1. Define the study</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> gabor-granger <span class="option">--description</span> <span class="string">"Weekly meal subscription"</span>
-<span class="program">green</span> product describe weekly_box <span class="option">--description</span> <span class="string">"Weekly meal box"</span> <span class="option">--unit</span> USD
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green Gabor-Granger pricing tutorial with explicit products, respondents, native EDSL fielding, and decision reports."><title>Green | Gabor-Granger tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head>
+<body><main>
+  <p class="kicker">Green · worked pricing study</p>
+  <h1>Find a defensible meal-box price.</h1>
+  <p class="lede">This tutorial makes every input visible: the product respondents see, the people represented by the EDSL agents, the generated questions, the execution boundary, and the calculation behind the recommendation.</p>
+  <p>We will measure stated purchase intent for a weekly meal box at $20, $30, $40, and $50. Every respondent answers at every price. Green records the definition and builds native EDSL objects; EDSL or Humanize administers the reviewed survey.</p>
+
+  <h2>1. Start with the decision</h2>
+  <pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> gabor-granger \
+  <span class="option">--description</span> <span class="string">"Pricing a weekly meal subscription for two-person households"</span>
+<span class="program">green</span> next</code></pre>
+  <details><summary>Show Green's next action</summary><pre><code>{
+  "phase": "definition-empty",
+  "action": {
+    "command": "green product describe product --description 'Product being priced'"
+  }
+}</code></pre></details>
+  <p>The project description is study context. It is persisted and included in the generated question text; it is not a hidden prompt supplied later.</p>
+
+  <h2>2. Say exactly what the product is</h2>
+  <pre class="command"><code><span class="program">green</span> product describe weekly_box \
+  <span class="option">--description</span> <span class="string">"A box delivered weekly with ingredients and recipes for three dinners, serving two people"</span> \
+  <span class="option">--unit</span> USD
+
 <span class="program">green</span> price-point add 20 30 40 50
-<span class="program">green</span> validate</code></pre><details><summary>Show validation outcome</summary><pre><code>{"valid":true,"blocking_issues":[]}</code></pre></details><p>Prices are experimental prompts, not a conjoint dimension. Green asks purchase intent separately at every price.</p>
-<h2>2. Build and review fielding</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
-<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Meal-kit shopper"</span>
-<span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel
-<span class="program">ep</span> inspect green_jobs/pricing/jobs.ep
-<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre><details><summary>Show generated question map</summary><pre><code>purchase_at_1 → $20
-purchase_at_2 → $30
-purchase_at_3 → $40
-purchase_at_4 → $50</code></pre></details><p>The plan records four calls per respondent and marks execution as approval-required. The same Jobs package can be sent to Humanize.</p>
-<h2>3. Import real responses</h2><pre class="command"><code><span class="program">green</span> data import-gg examples/gabor-granger/responses.csv <span class="option">--name</span> meal_prices
-<span class="program">green</span> data quality meal_prices</code></pre><details><summary>Show input contract</summary><pre><code>respondent_id,price,purchase
-r1,20,yes
-r1,30,yes
-r1,40,no</code></pre></details><p>The checked-in example contains six respondents and 24 observed price decisions.</p>
-<h2>4. Read and save the decision</h2><pre class="command"><code><span class="program">green</span> report gabor-granger meal_prices <span class="option">--threshold</span> 0.5
-<span class="program">green</span> report save <span class="option">--name</span> pricing_decision <span class="option">--kind</span> gabor-granger <span class="option">--input</span> meal_prices</code></pre><details><summary>Show the result</summary><pre><code>acceptable_price       $40 at a 50% intent threshold
-revenue_maximizing     $30
-purchase intent        $20 100% · $30 83% · $40 50% · $50 0%</code></pre></details><p>Green reports raw and monotonically adjusted intent. The revenue index is price × adjusted intent; it is a screening metric, not a forecast of realized demand.</p>
-<footer>Green · <a href="index.html">Conjoint</a> · <a href="maxdiff.html">MaxDiff</a> · <a href="van-westendorp.html">Van Westendorp</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>
+<span class="program">green</span> product show
+<span class="program">green</span> price-point list
+<span class="program">green</span> validate</code></pre>
+  <details><summary>Show the persisted definition</summary><pre><code>{
+  "product": {
+    "name": "weekly_box",
+    "description": "A box delivered weekly with ingredients and recipes for three dinners, serving two people",
+    "unit": "USD"
+  },
+  "price_points": [20.0, 30.0, 40.0, 50.0],
+  "valid": true
+}</code></pre></details>
+  <p>The stable ID is <code>weekly_box</code>. Green renders it as “weekly box,” adds the full description and study context, and formats prices as dollars. The description is part of every fielded question.</p>
+
+  <h2>3. Define respondents—Green does not invent them</h2>
+  <p>An AgentList is an explicit sample definition. <code>green agent add</code> creates each record; <code>field build</code> merely translates those records into EDSL <code>Agent</code> objects. No demographic distribution, persona, or sample size is inferred.</p>
+  <pre class="command"><code><span class="program">green</span> agent-list create panel
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> budget_parent \
+  <span class="option">--persona</span> <span class="string">"Budget-conscious parent comparing meal kits with grocery shopping"</span> \
+  <span class="option">--trait</span> <span class="string">household=family</span> <span class="option">--trait</span> <span class="string">price_sensitivity=high</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> busy_couple \
+  <span class="option">--persona</span> <span class="string">"Dual-income couple paying for convenience on weeknights"</span> \
+  <span class="option">--trait</span> <span class="string">household=couple</span> <span class="option">--trait</span> <span class="string">price_sensitivity=medium</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> experienced_user \
+  <span class="option">--persona</span> <span class="string">"Current meal-kit subscriber familiar with delivery quality and portions"</span> \
+  <span class="option">--trait</span> <span class="string">meal_kit_experience=current</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> convenience_seeker \
+  <span class="option">--persona</span> <span class="string">"Time-constrained professional who rarely plans dinners in advance"</span> \
+  <span class="option">--trait</span> <span class="string">convenience_orientation=high</span>
+
+<span class="program">green</span> agent-list show panel</code></pre>
+  <details><summary>Show what becomes an EDSL agent</summary><pre><code>Agent(
+  name="budget_parent",
+  traits={
+    "persona": "Budget-conscious parent comparing meal kits with grocery shopping",
+    "household": "family",
+    "price_sensitivity": "high",
+    "green_respondent_id": "budget_parent"
+  }
+)</code></pre></details>
+  <p>Four agents are useful for inspecting mechanics, not for making a market claim. A production synthetic study needs a justified sampling frame and substantially more respondents. A human study can use the same Survey without treating these personas as its sample.</p>
+
+  <h2>4. Build native, inspectable EDSL packages</h2>
+  <pre class="command"><code><span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel</code></pre>
+  <details><summary>Show generated files</summary><pre><code>green_jobs/pricing/
+├── survey.ep             # four QuestionMultipleChoice objects
+├── agent_list.ep         # the four explicit agents above
+├── jobs.ep               # Survey × AgentList
+├── question-map.json     # question IDs → numeric prices
+├── humanize-schema.json
+└── manifest.json         # hashes and exact handoff commands</code></pre></details>
+  <p>These are git-backed EDSL objects, not generated Python. The Jobs package contains the Survey and AgentList but no answers and no secretly selected model.</p>
+
+  <h2>5. Inspect what will actually be asked</h2>
+  <pre class="command"><code><span class="program">ep</span> inspect green_jobs/pricing/jobs.ep
+<span class="program">ep</span> inspect green_jobs/pricing/agent_list.ep
+<span class="program">ep</span> surveys questions green_jobs/pricing/survey.ep</code></pre>
+  <details open><summary>Show the actual inspection shape</summary><pre><code>ep inspect jobs.ep
+  length: 4 · question_count: 4 · agent_count: 4 · model_count: 0
+  question_names: purchase_at_1 … purchase_at_4
+
+ep inspect agent_list.ep
+  agent_count: 4
+  trait_keys: persona, household, price_sensitivity,
+              meal_kit_experience, convenience_orientation
+  sample: budget_parent, experienced_user, busy_couple
+
+ep surveys questions survey.ep
+  purchase_at_1 · multiple_choice
+    Product: weekly box
+    Description: A box delivered weekly with ingredients and recipes
+                 for three dinners, serving two people
+    Study context: Pricing a weekly meal subscription for two-person households
+
+    Would you buy this product at a price of $20?
+    Options: Yes, No
+
+  purchase_at_2 … $30
+  purchase_at_3 … $40
+  purchase_at_4 … $50</code></pre></details>
+  <p>This is the review point for product wording, price units, agents, and question count. If any of it is wrong, edit Green state and rebuild; do not compensate with an unrecorded execution-time prompt.</p>
+
+  <h2>6. Calculate the fielding burden before execution</h2>
+  <pre class="command"><code><span class="program">ep</span> jobs cost green_jobs/pricing/jobs.ep <span class="option">--model</span> gpt-5.4-mini
+<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre>
+  <details><summary>Show the plan arithmetic</summary><pre><code>respondents          4
+questions each       4
+external model calls 16
+requires approval    true
+output               green_jobs/pricing/results.ep</code></pre></details>
+  <div class="note"><strong>Approval boundary.</strong> Inspection and cost calculation are read-only. Do not run model fielding until the user has reviewed and approved the package and estimated cost.</div>
+
+  <h2>7. Choose one administration path</h2>
+  <p>For an approved synthetic-agent run:</p>
+  <pre class="command"><code><span class="comment"># Only after explicit approval</span>
+<span class="program">ep</span> run green_jobs/pricing/jobs.ep <span class="option">--model</span> gpt-5.4-mini \
+  <span class="option">--output</span> green_jobs/pricing/results.ep</code></pre>
+  <p>For human respondents, preview and create a Humanize survey from the same reviewed package:</p>
+  <pre class="command"><code><span class="program">ep</span> humanize preview <span class="option">--survey</span> green_jobs/pricing/survey.ep
+
+<span class="program">ep</span> humanize create <span class="option">--survey</span> green_jobs/pricing/survey.ep \
+  <span class="option">--schema</span> green_jobs/pricing/humanize-schema.json \
+  <span class="option">--name</span> <span class="string">"Weekly meal-box pricing"</span></code></pre>
+  <details><summary>Show what differs between paths</summary><pre><code>Synthetic path: EDSL models answer as the four explicit agents.
+Humanize path:   Humans answer the same Survey in a web interface.
+Common contract: Results are returned as results.ep and normalized by Green.</code></pre></details>
+
+  <h2>8. Import the returned Results package</h2>
+  <pre class="command"><code><span class="program">green</span> data import-edsl green_jobs/pricing/results.ep \
+  <span class="option">--job-name</span> pricing <span class="option">--name</span> field_run_1
+<span class="program">green</span> data quality field_run_1</code></pre>
+  <details><summary>Show normalized rows</summary><pre><code>respondent_id,price,purchase
+budget_parent,20,true
+budget_parent,30,true
+budget_parent,40,false
+budget_parent,50,false</code></pre></details>
+  <p><code>question-map.json</code> converts <code>purchase_at_1</code> back to numeric price 20. Agent names become respondent IDs, while personas and traits remain available as provenance.</p>
+
+  <h2>9. Reproduce the analysis with observed example data</h2>
+  <p>The repository includes a small observed-format fixture so the analysis can run without making model calls. These six IDs are not claimed to be the four illustrative agents above.</p>
+  <pre class="command"><code><span class="program">green</span> data import-gg examples/gabor-granger/responses.csv <span class="option">--name</span> meal_prices
+<span class="program">green</span> data quality meal_prices
+<span class="program">green</span> report gabor-granger meal_prices <span class="option">--threshold</span> 0.5</code></pre>
+  <details><summary>Show all calculated price rows</summary><pre><code>price  n  raw intent  monotone intent  revenue index
+$20    6    100.0%        100.0%          20.0
+$30    6     83.3%         83.3%          25.0
+$40    6     50.0%         50.0%          20.0
+$50    6      0.0%          0.0%           0.0</code></pre></details>
+  <p>Monotone intent is the cumulative minimum as price rises, preventing an upward demand step from driving the recommendation. The revenue index is price × monotone purchase intent; without population weights, costs, and calibration, it is a comparative screening measure rather than a revenue forecast.</p>
+
+  <h2>10. Preserve the decision artifact</h2>
+  <pre class="command"><code><span class="program">green</span> report save <span class="option">--name</span> pricing_decision \
+  <span class="option">--kind</span> gabor-granger <span class="option">--input</span> meal_prices
+<span class="program">green</span> report list
+<span class="program">green</span> validate <span class="option">--require-report</span> gabor-granger</code></pre>
+  <details><summary>Show the decision summary</summary><pre><code>Highest price at or above 50% intent  $40
+Revenue-index maximum                 $30
+Monotonicity violations                 0
+
+Saved files:
+  data.json    exact calculation and provenance
+  report.md    readable table
+  plot.svg     purchase-intent curve
+  report.html  standalone decision report</code></pre></details>
+  <p>The two prices answer different questions. $40 is the highest tested price retaining half the sample; $30 maximizes the simple revenue index. Neither should be generalized beyond the represented sample without uncertainty analysis and external validation.</p>
+
+  <h2>The explicit data flow</h2>
+  <pre><code>product describe ─┐
+price-point add ──┼─→ Green state ─→ survey.ep ─┐
+agent add ────────┘                 agent_list.ep ├─→ jobs.ep
+                                                   │
+                         reviewed model run ────────┤
+                         or Humanize fielding ──────┘
+                                                   ↓
+                                               results.ep
+                                                   ↓
+                                import → quality → curve → saved report</code></pre>
+  <p>There is no hidden persona synthesis or execution-time product prompt. If an input is not visible in Green state, <code>ep inspect</code>, or <code>ep surveys questions</code>, it is not part of the administered study.</p>
+  <footer>Green · <a href="index.html">Conjoint</a> · <a href="maxdiff.html">MaxDiff</a> · <a href="van-westendorp.html">Van Westendorp</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer>
+</main><script src="assets/tutorial.js"></script></body></html>

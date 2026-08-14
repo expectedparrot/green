@@ -13,6 +13,25 @@ class FieldingError(RuntimeError):
     """A native EDSL package could not be built or read."""
 
 
+def _product_prompt(state: dict) -> tuple[str, str]:
+    product = state.get("product") or {}
+    name = str(product.get("name") or "this product").replace("_", " ")
+    description = str(product.get("description") or "").strip()
+    project_context = str((state.get("project") or {}).get("description") or "").strip()
+    lines = [f"Product: {name}"]
+    if description:
+        lines.append(f"Description: {description}")
+    if project_context and project_context != description:
+        lines.append(f"Study context: {project_context}")
+    return name, "\n".join(lines)
+
+
+def _format_price(price: float, unit: str | None) -> str:
+    if str(unit or "").upper() == "USD":
+        return f"${price:g}"
+    return f"{price:g} {unit or ''}".strip()
+
+
 def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[dict] | None, directory: Path, job_name: str) -> dict[str, Any]:
     """Build native packages for pricing, Kano, and TURF studies."""
     try:
@@ -22,18 +41,19 @@ def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[d
     questions = []
     question_map = {}
     product = state.get("product") or {}
-    label = product.get("name") or "this product"
+    label, product_prompt = _product_prompt(state)
     if study_type == "gabor-granger":
         for index, price in enumerate(state.get("price_points", []), start=1):
             name = f"purchase_at_{index}"
-            questions.append(QuestionMultipleChoice(question_name=name, question_text=f"Would you buy {label} at ${float(price):g}?", question_options=["Yes", "No"]))
+            displayed_price = _format_price(float(price), product.get("unit"))
+            questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{product_prompt}\n\nWould you buy this product at a price of {displayed_price}?", question_options=["Yes", "No"]))
             question_map[name] = {"kind": study_type, "price": float(price)}
     elif study_type == "van-westendorp":
         prompts = {
-            "too_cheap": f"At what price would {label} be so inexpensive that you would question its quality?",
-            "bargain": f"At what price would {label} be a bargain—a great buy for the money?",
-            "expensive": f"At what price would {label} start to seem expensive, but still worth considering?",
-            "too_expensive": f"At what price would {label} be too expensive to consider?",
+            "too_cheap": f"{product_prompt}\n\nAt what price would this product be so inexpensive that you would question its quality?",
+            "bargain": f"{product_prompt}\n\nAt what price would this product be a bargain—a great buy for the money?",
+            "expensive": f"{product_prompt}\n\nAt what price would this product start to seem expensive, but still be worth considering?",
+            "too_expensive": f"{product_prompt}\n\nAt what price would this product be too expensive to consider?",
         }
         for name, prompt in prompts.items():
             questions.append(QuestionNumerical(question_name=name, question_text=prompt, min_value=0))
@@ -44,7 +64,7 @@ def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[d
             feature_label = feature.get("label") or feature_id
             for direction, text in (("functional", f"If {label} had {feature_label}, how would you feel?"), ("dysfunctional", f"If {label} did not have {feature_label}, how would you feel?")):
                 name = f"kano_{feature_id}_{direction}"
-                questions.append(QuestionMultipleChoice(question_name=name, question_text=text, question_options=options))
+                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{product_prompt}\n\n{text}", question_options=options))
                 question_map[name] = {"kind": study_type, "feature_id": feature_id, "direction": direction}
     elif study_type == "turf":
         for list_items in state.get("item_lists", {}).values():

@@ -219,12 +219,11 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
     study_type = state.get("project", {}).get("study_type")
     if study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}:
         definitions = {
-            "gabor-granger": "green product describe product --description 'Product being priced' && green price-point add 10 20 30 40",
+            "gabor-granger": "green price-point add 10 20 30 40" if state.get("product") else "green product describe product --description 'Product being priced'",
             "van-westendorp": "green product describe product --description 'Product being priced'",
             "kano": "green feature add feature_a --label 'Feature A'",
             "turf": "green item add items item_a item_b item_c",
         }
-        imports = {"gabor-granger": "import-gg", "van-westendorp": "import-vw", "kano": "import-kano", "turf": "import-turf"}
         steps["definition-empty"] = [_step("Define study inputs", definitions[study_type], "Provide the product, price points, features, or reach items required by this method.", kind="user_input")]
         steps["fielding-ready"] = [_step("Build EDSL packages", f"green field build --job-name {study_type} --agent-list {agent_list_name}", "Create the method-specific inspectable Survey, AgentList, and Jobs packages.")]
         if phase == "data-quality":

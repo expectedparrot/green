@@ -1015,9 +1015,23 @@ def product_describe(ctx: typer.Context, name: str, description: str = typer.Opt
         store = store_from_ctx(ctx); study_type = store.project()["study_type"]
         if study_type not in {"gabor-granger", "van-westendorp"}:
             raise ValidationFailed("Product commands require a pricing study.", {"study_type": study_type})
+        validate_name(name, "product")
         event = store.append_event("green product describe", "product.described", {"name": name, "description": description, "unit": unit or "USD"})
         finish("green product describe", store.root, {"product": event["payload"], "event": event}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc: fail("green product describe", None, exc, opts.human)
+
+
+@product_app.command("show")
+def product_show(ctx: typer.Context) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        product = store.state().get("product")
+        if not product:
+            raise NotFound("product", "current")
+        finish("green product show", store.root, {"product": product, "study_context": store.project().get("description")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green product show", None, exc, opts.human)
 
 
 @price_point_app.command("add")
@@ -1754,7 +1768,7 @@ def _field_build(
             },
             "humanize": {
                 "preview": {"argv": ["ep", "humanize", "preview", "--survey", str(survey_rel)]},
-                "create": {"argv": ["ep", "humanize", "create", "--jobs", str(jobs_rel), "--schema", str(schema_rel), "--name", f"Green conjoint — {job}"], "requires_user_approval": True},
+                "create": {"argv": ["ep", "humanize", "create", "--survey", str(survey_rel), "--schema", str(schema_rel), "--name", f"Green {study_type} — {job}"], "requires_user_approval": True},
                 "register": {"argv": ["green", "--project-dir", str(store.root), "field", "register", job, "--human-survey", "<uuid>"]},
                 "responses": {"argv": ["ep", "humanize", "responses", "<uuid>", "--output", str(results_rel)]},
             },

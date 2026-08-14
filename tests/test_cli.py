@@ -1364,14 +1364,26 @@ def test_defaults_config_precedence_and_agent_list_import(tmp_path):
 
 def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path):
     project = tmp_path / "pricing"
-    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "gabor-granger"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "product", "describe", "box", "--description", "Meal box"]))
+    initialized = payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "gabor-granger", "--description", "Dinner for a two-person household"]))
+    assert initialized["next_steps"][0]["argv"][3:5] == ["product", "describe"]
+    assert "&&" not in initialized["next_steps"][0]["argv"]
+    payload(runner.invoke(app, ["--project-dir", str(project), "product", "describe", "box", "--description", "Meal box with three dinners", "--unit", "USD"]))
+    shown = payload(runner.invoke(app, ["--project-dir", str(project), "product", "show"]))
+    assert shown["data"]["product"]["description"] == "Meal box with three dinners"
+    assert shown["next_steps"][0]["argv"][3:5] == ["price-point", "add"]
     payload(runner.invoke(app, ["--project-dir", str(project), "price-point", "add", "20", "30", "40"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "Shopper"]))
     built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "pricing", "--agent-list", "panel"]))
     assert built["data"]["manifest"]["design"]["name"] is None
     assert (project / "green_jobs/pricing/jobs.ep").exists()
+    from edsl import Survey
+    survey = Survey.git.load(project / "green_jobs/pricing/survey.ep")
+    question_text = survey.questions[0].question_text
+    assert "Product: box" in question_text
+    assert "Description: Meal box with three dinners" in question_text
+    assert "Study context: Dinner for a two-person household" in question_text
+    assert "price of $20" in question_text
     csv_path = tmp_path / "responses.csv"
     csv_path.write_text("respondent_id,price,purchase\nr1,20,yes\nr1,30,yes\nr1,40,no\nr2,20,yes\nr2,30,no\nr2,40,no\n")
     payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-gg", str(csv_path), "--name", "observed"]))
