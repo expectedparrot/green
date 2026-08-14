@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import itertools
 import math
 from typing import Any
 
@@ -49,6 +50,7 @@ def fit_maxdiff_mnl(design_payload: dict, responses_payload: dict) -> dict[str, 
     if len(item_ids) > 1:
         raw_covariance[1:, 1:] = np.asarray(result.hess_inv)
     standard_errors = np.sqrt(np.maximum(0.0, np.diag(centering @ raw_covariance @ centering.T)))
+    covariance = centering @ raw_covariance @ centering.T
     counts = {item_id: {"shown": 0, "best": 0, "worst": 0} for item_id in item_ids}
     for row in responses_payload.get("responses", []):
         stats = counts[str(row["item_id"])]
@@ -65,7 +67,139 @@ def fit_maxdiff_mnl(design_payload: dict, responses_payload: dict) -> dict[str, 
         row["rank"] = rank
         row["preference_share"] = math.exp(row["estimate"]) / share_denominator if share_denominator else 0.0
         row["best_minus_worst"] = row["best"] - row["worst"]
-    return {"method": "maxdiff-paired-mnl", "coefficients": coefficients, "ranking": ranking, "importance": [], "dimensions": ["item"], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": len(grouped), "n_comparisons": len(comparisons), "log_likelihood": float(-result.fun), "converged": bool(result.success), "optimizer_message": str(result.message)}
+        row["ci_lower"] = row["estimate"] - 1.96 * row["standard_error"]
+        row["ci_upper"] = row["estimate"] + 1.96 * row["standard_error"]
+    rng = np.random.default_rng(0)
+    draws = rng.multivariate_normal(utility, covariance + np.eye(len(item_ids)) * 1e-12, size=4000)
+    draw_ranks = np.argsort(np.argsort(-draws, axis=1), axis=1) + 1
+    for row in ranking:
+        ranks = draw_ranks[:, index[row["level"]]]
+        row["mean_rank"] = float(np.mean(ranks))
+        row["rank_interval"] = [int(np.quantile(ranks, 0.025, method="nearest")), int(np.quantile(ranks, 0.975, method="nearest"))]
+        row["probability_best"] = float(np.mean(ranks == 1))
+    contrasts = []
+    for left, right in itertools.combinations(item_ids, 2):
+        left_index, right_index = index[left], index[right]
+        difference = float(utility[left_index] - utility[right_index])
+        variance = float(covariance[left_index, left_index] + covariance[right_index, right_index] - 2 * covariance[left_index, right_index])
+        se = math.sqrt(max(0.0, variance))
+        z = difference / se if se else (math.inf if difference > 0 else -math.inf if difference < 0 else 0.0)
+        probability = 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+        contrasts.append({"left": left, "left_label": labels[left], "right": right, "right_label": labels[right], "difference": difference, "standard_error": se, "ci_lower": difference - 1.96 * se, "ci_upper": difference + 1.96 * se, "probability_left_higher": probability})
+    return {"method": "maxdiff-paired-mnl", "coefficients": coefficients, "ranking": ranking, "contrasts": contrasts, "covariance": covariance.tolist(), "importance": [], "dimensions": ["item"], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": len(grouped), "n_comparisons": len(comparisons), "log_likelihood": float(-result.fun), "converged": bool(result.success), "optimizer_message": str(result.message)}
+
+
+def _maxdiff_comparisons(responses_payload: dict) -> tuple[dict[str, list[tuple[str, str]]], int]:
+    grouped: dict[tuple[str, int, int], list[dict]] = defaultdict(list)
+    for row in responses_payload.get("responses", []):
+        grouped[(str(row["respondent_id"]), int(row["version"]), int(row["task_id"]))].append(row)
+    by_respondent: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for (respondent_id, _, _), rows in grouped.items():
+        best = next(str(row["item_id"]) for row in rows if row.get("best") is True)
+        worst = next(str(row["item_id"]) for row in rows if row.get("worst") is True)
+        shown = [str(row["item_id"]) for row in rows]
+        by_respondent[respondent_id].extend((best, other) for other in shown if other != best)
+        by_respondent[respondent_id].extend((other, worst) for other in shown if other not in {best, worst})
+    return dict(by_respondent), len(grouped)
+
+
+def _fit_bt_map(item_ids: list[str], comparisons: list[tuple[str, str]], prior: np.ndarray | None = None, ridge: float = 0.0, weights: np.ndarray | None = None) -> Any:
+    index = {item_id: position for position, item_id in enumerate(item_ids)}
+    target = np.zeros(len(item_ids) - 1) if prior is None else np.asarray(prior[1:] - prior[0], dtype=float)
+    observation_weights = np.ones(len(comparisons)) if weights is None else np.asarray(weights, dtype=float)
+
+    def objective(theta):
+        utility = np.concatenate(([0.0], theta))
+        diff = theta - target
+        value = 0.5 * ridge * float(diff @ diff)
+        grad = ridge * diff
+        full_grad = np.zeros(len(item_ids))
+        for weight, (winner, loser) in zip(observation_weights, comparisons):
+            delta = utility[index[winner]] - utility[index[loser]]
+            value += float(weight) * np.logaddexp(0.0, -delta)
+            error = float(weight) / (1.0 + math.exp(max(-700.0, min(700.0, delta))))
+            full_grad[index[winner]] -= error
+            full_grad[index[loser]] += error
+        grad += full_grad[1:]
+        return value, grad
+
+    return minimize(lambda theta: objective(theta), target.copy(), jac=True, method="BFGS")
+
+
+def _rank_item_utilities(item_ids: list[str], labels: dict[str, str], estimates: np.ndarray, standard_errors: np.ndarray | None = None) -> list[dict]:
+    shares = np.exp(estimates - np.max(estimates)); shares /= shares.sum()
+    rows = []
+    for index, item_id in enumerate(item_ids):
+        se = float(standard_errors[index]) if standard_errors is not None else None
+        rows.append({"dimension": "item", "level": item_id, "item_label": labels[item_id], "estimate": float(estimates[index]), "standard_error": se, "preference_share": float(shares[index]), "ci_lower": float(estimates[index] - 1.96 * se) if se is not None else None, "ci_upper": float(estimates[index] + 1.96 * se) if se is not None else None})
+    ranking = sorted(rows, key=lambda row: (-row["estimate"], row["level"]))
+    for rank, row in enumerate(ranking, 1): row["rank"] = rank
+    return ranking
+
+
+def fit_maxdiff_hb(design_payload: dict, responses_payload: dict, seed: int = 1, iterations: int = 1000) -> dict[str, Any]:
+    labels = {str(row["item_id"]): str(row.get("item_label") or row["item_id"]) for row in design_payload.get("rows", [])}
+    item_ids = sorted(labels)
+    by_respondent, n_tasks = _maxdiff_comparisons(responses_payload)
+    all_comparisons = [comparison for comparisons in by_respondent.values() for comparison in comparisons]
+    pooled_result = _fit_bt_map(item_ids, all_comparisons)
+    pooled_raw = np.concatenate(([0.0], pooled_result.x)); pooled = pooled_raw - pooled_raw.mean()
+    respondent_rows, respondent_vectors, converged = [], [], 0
+    # A unit normal prior on deviations gives stable respondent utilities for short MaxDiff batteries.
+    for respondent_id, comparisons in sorted(by_respondent.items()):
+        result = _fit_bt_map(item_ids, comparisons, prior=pooled, ridge=1.0)
+        raw = np.concatenate(([0.0], result.x)); utility = raw - raw.mean()
+        respondent_vectors.append(utility); converged += int(result.success)
+        for index, item_id in enumerate(item_ids):
+            respondent_rows.append({"respondent_id": respondent_id, "dimension": "item", "level": item_id, "item_label": labels[item_id], "estimate": float(utility[index])})
+    matrix = np.vstack(respondent_vectors)
+    mean = matrix.mean(axis=0); se = matrix.std(axis=0, ddof=1) / math.sqrt(len(matrix)) if len(matrix) > 1 else np.zeros(len(item_ids))
+    ranking = _rank_item_utilities(item_ids, labels, mean, se)
+    return {"method": "maxdiff-hb-map", "coefficients": ranking, "ranking": ranking, "respondent_coefficients": respondent_rows, "importance": [], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": n_tasks, "n_respondents": len(by_respondent), "log_likelihood": float(-pooled_result.fun), "converged": converged == len(by_respondent), "respondent_models_converged": converged, "posterior_sd_mean": float(matrix.std(axis=0).mean()), "posterior_draws_recorded": 0}
+
+
+def fit_maxdiff_latent_class(design_payload: dict, responses_payload: dict, classes: int | str = "auto", seed: int = 1, iterations: int = 100) -> dict[str, Any]:
+    labels = {str(row["item_id"]): str(row.get("item_label") or row["item_id"]) for row in design_payload.get("rows", [])}
+    item_ids = sorted(labels); item_index = {item: index for index, item in enumerate(item_ids)}
+    by_respondent, n_tasks = _maxdiff_comparisons(responses_payload); respondent_ids = sorted(by_respondent)
+
+    def fit_k(k: int) -> dict:
+        rng = np.random.default_rng(seed + k)
+        utilities = rng.normal(0, 0.15, size=(k, len(item_ids))); utilities -= utilities.mean(axis=1, keepdims=True)
+        shares = np.ones(k) / k; membership = np.ones((len(respondent_ids), k)) / k
+        converged = False
+        for _ in range(iterations):
+            log_prob = np.zeros_like(membership)
+            for r, respondent_id in enumerate(respondent_ids):
+                for c in range(k):
+                    log_prob[r, c] = math.log(shares[c] + 1e-15) - sum(np.logaddexp(0.0, -(utilities[c, item_index[w]] - utilities[c, item_index[l]])) for w, l in by_respondent[respondent_id])
+            log_prob -= log_prob.max(axis=1, keepdims=True); membership_new = np.exp(log_prob); membership_new /= membership_new.sum(axis=1, keepdims=True)
+            shares_new = membership_new.mean(axis=0)
+            updated = []
+            all_comparisons, all_weights = [], []
+            for respondent_id in respondent_ids: all_comparisons.extend(by_respondent[respondent_id])
+            for c in range(k):
+                all_weights = np.concatenate([np.repeat(membership_new[r, c], len(by_respondent[respondent_id])) for r, respondent_id in enumerate(respondent_ids)])
+                result = _fit_bt_map(item_ids, all_comparisons, prior=utilities[c], ridge=1e-4, weights=all_weights)
+                raw = np.concatenate(([0.0], result.x)); updated.append(raw - raw.mean())
+            utilities_new = np.vstack(updated)
+            if np.max(np.abs(utilities_new - utilities)) < 1e-6 and np.max(np.abs(shares_new - shares)) < 1e-6: converged = True
+            utilities, shares, membership = utilities_new, shares_new, membership_new
+            if converged: break
+        log_likelihood = 0.0
+        for respondent_id in respondent_ids:
+            values = [math.log(shares[c] + 1e-15) - sum(np.logaddexp(0.0, -(utilities[c, item_index[w]] - utilities[c, item_index[l]])) for w, l in by_respondent[respondent_id]) for c in range(k)]
+            maximum = max(values); log_likelihood += maximum + math.log(sum(math.exp(value - maximum) for value in values))
+        parameters = k * (len(item_ids) - 1) + (k - 1); bic = -2 * log_likelihood + parameters * math.log(max(1, len(respondent_ids)))
+        return {"k": k, "utilities": utilities, "shares": shares, "membership": membership, "log_likelihood": log_likelihood, "bic": bic, "converged": converged}
+
+    candidates = range(1, min(4, len(respondent_ids)) + 1) if classes == "auto" else [int(classes)]
+    fits = [fit_k(k) for k in candidates]; chosen = min(fits, key=lambda fit: fit["bic"])
+    average = chosen["shares"] @ chosen["utilities"]
+    ranking = _rank_item_utilities(item_ids, labels, average)
+    class_coefficients = [{"class_id": c + 1, "class_share": float(chosen["shares"][c]), "dimension": "item", "level": item_id, "item_label": labels[item_id], "estimate": float(chosen["utilities"][c, index])} for c in range(chosen["k"]) for index, item_id in enumerate(item_ids)]
+    class_membership = [{"respondent_id": respondent_id, **{f"class_{c + 1}_probability": float(chosen["membership"][r, c]) for c in range(chosen["k"])}, "assigned_class": int(np.argmax(chosen["membership"][r])) + 1} for r, respondent_id in enumerate(respondent_ids)]
+    return {"method": "maxdiff-latent-class", "coefficients": ranking, "ranking": ranking, "class_coefficients": class_coefficients, "class_membership": class_membership, "importance": [], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": n_tasks, "n_respondents": len(respondent_ids), "n_classes": chosen["k"], "selected_by": "bic" if classes == "auto" else "requested", "class_weights": chosen["shares"].tolist(), "log_likelihood": float(chosen["log_likelihood"]), "bic": float(chosen["bic"]), "candidate_bic": [{"classes": fit["k"], "bic": float(fit["bic"])} for fit in fits], "converged": bool(chosen["converged"])}
 
 
 def design_lookup(design_payload: dict) -> dict[tuple[int, int, int], dict]:

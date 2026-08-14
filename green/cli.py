@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import itertools
 import io
 import json
@@ -10,18 +11,21 @@ import sys
 from pathlib import Path
 
 import typer
+import yaml
 
 from . import __version__
-from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fit_latent_class, fit_maxdiff_mnl, fit_mnl, simulate_market
+from .analysis import constraint_diagnostics, estimate_choice_counts, fit_hb, fit_latent_class, fit_maxdiff_hb, fit_maxdiff_latent_class, fit_maxdiff_mnl, fit_mnl, simulate_market
 from .codegen.edsl import build_design_payload_for_codegen
+from .design_optimal import build_bayesian_d_optimal_rows
 from .docs import DOCS, load_doc, search_docs
 from .errors import AlreadyExists, GreenError, InvalidInput, NotFound, ValidationFailed
-from .fielding import build_edsl_artifacts, normalize_results
+from .fielding import build_edsl_artifacts, build_special_edsl_artifacts, normalize_results
 from .identifiability import design_identifiability
 from .output import fail, finish
 from .quality import apply_missing_choice_policy, evaluate_choice_quality, evaluate_maxdiff_quality
 from .schemas import read_table_payload, write_table_payload
 from .store import Store, file_hash, sha256_bytes, utc_now, validate_name, write_json
+from .special_studies import analyze_gabor_granger, analyze_kano, analyze_turf, analyze_van_westendorp
 from .workflow import phase_state, required_report_kinds
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -46,14 +50,29 @@ agent_app = typer.Typer(no_args_is_help=False)
 project_app = typer.Typer(no_args_is_help=True)
 field_app = typer.Typer(no_args_is_help=True)
 item_app = typer.Typer(no_args_is_help=True)
+defaults_app = typer.Typer(no_args_is_help=True)
+product_app = typer.Typer(no_args_is_help=True)
+price_point_app = typer.Typer(no_args_is_help=True)
+feature_app = typer.Typer(no_args_is_help=True)
+
+METHOD_DEFAULTS = {
+    "design.method": {"value": "bayesian-d-optimal", "reason": "Maximizes expected Fisher information; zero coefficient means are used when no priors file is supplied."},
+    "design.tasks_per_respondent": {"value": 12, "reason": "A practical CBC burden that usually identifies main effects without exhausting respondents."},
+    "design.alternatives": {"value": 3, "reason": "Three alternatives create useful contrasts while remaining readable."},
+    "design.versions": {"value": 1, "reason": "One version is sufficient for small studies; add versions to broaden coverage."},
+    "estimate.hb.iterations": {"value": 1000, "reason": "Milestone empirical-Bayes MAP iteration budget."},
+    "estimate.latent_class.classes": {"value": "auto", "reason": "Select one to four classes by BIC."},
+    "maxdiff.items_per_task": {"value": 4, "reason": "Four-item best/worst tasks balance information and respondent burden."},
+}
 
 
 class CliContext:
-    def __init__(self, project_dir: Path | None, human: bool, quiet: bool, jsonl_progress: bool):
+    def __init__(self, project_dir: Path | None, human: bool, quiet: bool, jsonl_progress: bool, config: Path | None = None):
         self.project_dir = project_dir
         self.human = human
         self.quiet = quiet
         self.jsonl_progress = jsonl_progress
+        self.config = config
 
 
 @app.callback()
@@ -63,8 +82,17 @@ def callback(
     human: bool = typer.Option(False, "--human", help="Use human-readable output instead of JSON."),
     quiet: bool = typer.Option(False, "--quiet", help="Suppress successful human output."),
     jsonl_progress: bool = typer.Option(False, "--jsonl-progress", help="Emit progress events as JSON Lines on stderr."),
+    config: Path | None = typer.Option(None, "--config", help="YAML/JSON command defaults; explicit flags override config values."),
 ) -> None:
-    ctx.obj = CliContext(project_dir, human, quiet, jsonl_progress)
+    if config is not None:
+        try:
+            loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise typer.BadParameter(f"Cannot read config {config}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise typer.BadParameter("Config must be a mapping of command names to option defaults.")
+        ctx.default_map = loaded.get("commands", loaded)
+    ctx.obj = CliContext(project_dir, human, quiet, jsonl_progress, config)
 
 
 def ctx_opts(ctx: typer.Context) -> CliContext:
@@ -976,8 +1004,61 @@ def agent_list_definition(agent_list: dict) -> dict:
 
 
 def require_maxdiff(store: Store) -> None:
-    if store.project()["study_type"] != "maxdiff":
-        raise ValidationFailed("Item commands require a MaxDiff study.", {"study_type": store.project()["study_type"]}, "Initialize with `green init --type maxdiff`.")
+    if store.project()["study_type"] not in {"maxdiff", "turf"}:
+        raise ValidationFailed("Item commands require a MaxDiff or TURF study.", {"study_type": store.project()["study_type"]}, "Initialize with `green init --type maxdiff` or `--type turf`.")
+
+
+@product_app.command("describe")
+def product_describe(ctx: typer.Context, name: str, description: str = typer.Option(..., "--description"), unit: str | None = typer.Option(None, "--unit")) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx); study_type = store.project()["study_type"]
+        if study_type not in {"gabor-granger", "van-westendorp"}:
+            raise ValidationFailed("Product commands require a pricing study.", {"study_type": study_type})
+        event = store.append_event("green product describe", "product.described", {"name": name, "description": description, "unit": unit or "USD"})
+        finish("green product describe", store.root, {"product": event["payload"], "event": event}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc: fail("green product describe", None, exc, opts.human)
+
+
+@price_point_app.command("add")
+def price_point_add(ctx: typer.Context, prices: list[float] = typer.Argument(...)) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        if store.project()["study_type"] != "gabor-granger": raise ValidationFailed("Price points require a Gabor-Granger study.", {})
+        if any(price <= 0 for price in prices): raise InvalidInput("Price points must be positive.", {"prices": prices})
+        for price in prices: store.append_event("green price-point add", "price-point.added", {"price": float(price)})
+        finish("green price-point add", store.root, {"price_points": store.state()["price_points"]}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc: fail("green price-point add", None, exc, opts.human)
+
+
+@price_point_app.command("list")
+def price_point_list(ctx: typer.Context) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx); finish("green price-point list", store.root, {"price_points": store.state()["price_points"]}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc: fail("green price-point list", None, exc, opts.human)
+
+
+@feature_app.command("add")
+def feature_add(ctx: typer.Context, feature_id: str, label: str = typer.Option(..., "--label"), description: str | None = typer.Option(None, "--description")) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        if store.project()["study_type"] != "kano": raise ValidationFailed("Feature commands require a Kano study.", {})
+        validate_name(feature_id, "feature")
+        if feature_id in store.state()["features"]: raise AlreadyExists("feature", feature_id)
+        event = store.append_event("green feature add", "feature.added", {"id": feature_id, "label": label, "description": description})
+        finish("green feature add", store.root, {"feature": event["payload"]}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc: fail("green feature add", None, exc, opts.human)
+
+
+@feature_app.command("list")
+def feature_list(ctx: typer.Context) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx); finish("green feature list", store.root, {"features": list(store.state()["features"].values())}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc: fail("green feature list", None, exc, opts.human)
 
 
 @item_app.command("add")
@@ -1104,6 +1185,55 @@ def agent_list_delete(ctx: typer.Context, name: str, force: bool = typer.Option(
         fail("green agent-list delete", None, exc, opts.human)
 
 
+@agent_list_app.command("import")
+def agent_list_import(ctx: typer.Context, name: str, from_json: Path = typer.Option(..., "--from-json")) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        validate_name(name, "agent-list")
+        if name in store.state()["agent_lists"]:
+            raise AlreadyExists("agent-list", name)
+        try:
+            raw = json.loads(from_json.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise InvalidInput("AgentList import must be a readable JSON list.", {"path": str(from_json), "detail": str(exc)}) from exc
+        if not isinstance(raw, list) or any(not isinstance(item, dict) or not item.get("persona") for item in raw):
+            raise InvalidInput("AgentList import must contain a list of {persona, id?, traits?} objects.", {"path": str(from_json)})
+        store.append_event("green agent-list import", "agent-list.created", {"name": name})
+        seen_personas, seen_ids = set(), set()
+        for index, item in enumerate(raw, 1):
+            persona = str(item["persona"])
+            agent_id = str(item.get("id") or f"r{index:03d}")
+            if persona in seen_personas or agent_id in seen_ids:
+                raise InvalidInput("Imported personas and agent ids must be unique.", {"persona": persona, "id": agent_id})
+            seen_personas.add(persona); seen_ids.add(agent_id)
+            traits = dict(item.get("traits") or {}); traits.pop("persona", None)
+            store.append_event("green agent-list import", "agent.added", {"list": name, "persona": persona, "id": agent_id, "traits": traits})
+        definition = agent_list_definition(require_agent_list_state(store, name))
+        rel_dir = Path(".green") / "agents" / name
+        write_json(store.root / rel_dir / "definition.json", definition)
+        finish("green agent-list import", store.root, {"agent_list": definition, "n_imported": len(raw), "source": str(from_json)}, artifacts={"agent_list": str(store.root / rel_dir / "definition.json")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail("green agent-list import", None, exc, opts.human)
+
+
+@defaults_app.command("show")
+def defaults_show(ctx: typer.Context) -> None:
+    opts = ctx_opts(ctx)
+    finish("green defaults show", None, {"defaults": {name: item["value"] for name, item in METHOD_DEFAULTS.items()}, "config": str(opts.config) if opts.config else None}, human=opts.human)
+
+
+@defaults_app.command("explain")
+def defaults_explain(ctx: typer.Context, name: str) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        if name not in METHOD_DEFAULTS:
+            raise NotFound("default", name)
+        finish("green defaults explain", None, {"name": name, **METHOD_DEFAULTS[name]}, human=opts.human)
+    except Exception as exc:
+        fail("green defaults explain", None, exc, opts.human)
+
+
 @agent_app.command("add")
 def agent_add(
     ctx: typer.Context,
@@ -1228,7 +1358,7 @@ def _partition_profiles(combos: list[dict], alternatives: int, seed: int) -> lis
     return best_groups or []
 
 
-def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_respondent: int | None = None, seed: int | None = None) -> tuple[list[dict], dict]:
+def candidate_profiles(state: dict) -> list[dict]:
     dims = list(state["dimensions"].values())
     names = [dim["name"] for dim in dims]
     candidate_sets = []
@@ -1241,10 +1371,16 @@ def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_r
         else:
             candidate_sets.append(dim.get("levels", []))
     prohibitions = list(state.get("prohibitions", {}).values())
-    combos = [
+    return [
         combo for combo in (dict(zip(names, values)) for values in itertools.product(*candidate_sets))
         if not any(violates_prohibition(combo, prohibition) for prohibition in prohibitions)
     ]
+
+
+def build_design_rows(state: dict, alternatives: int, versions: int, tasks_per_respondent: int | None = None, seed: int | None = None) -> tuple[list[dict], dict]:
+    dims = list(state["dimensions"].values())
+    names = [dim["name"] for dim in dims]
+    combos = candidate_profiles(state)
     full_factorial_tasks = max(1, (len(combos) + alternatives - 1) // alternatives) if combos else 0
     info = {"full_factorial_tasks": full_factorial_tasks, "profiles_available": len(combos)}
     if not combos:
@@ -1329,11 +1465,12 @@ def build_maxdiff_design_rows(state: dict, items_per_task: int, versions: int, t
 def design_generate(
     ctx: typer.Context,
     name: str = typer.Option(..., "--name"),
-    method: str = typer.Option("full-factorial", "--method"),
+    method: str = typer.Option("bayesian-d-optimal", "--method"),
     tasks_per_respondent: int = typer.Option(12, "--tasks-per-respondent"),
     alternatives: int = typer.Option(3, "--alternatives"),
     versions: int = typer.Option(1, "--versions"),
     seed: int = typer.Option(..., "--seed"),
+    priors: Path | None = typer.Option(None, "--priors", help="JSON coefficient priors for Bayesian D-optimal design."),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -1343,10 +1480,31 @@ def design_generate(
             raise AlreadyExists("design", name)
         store.ensure_definition_ready()
         state = store.state()
+        if state["project"]["study_type"] not in {"generic-conjoint", "maxdiff"}:
+            raise InvalidInput("This study type does not use generated choice designs.", {"study_type": state["project"]["study_type"]}, "Run `green next` to build its method-specific fielding package.")
         is_maxdiff = state["project"]["study_type"] == "maxdiff"
         if is_maxdiff and method != "balanced":
             raise InvalidInput("MaxDiff design method must be balanced.", {"method": method}, "Use `--method balanced`.")
-        rows, design_info = (build_maxdiff_design_rows(state, alternatives, versions, tasks_per_respondent, seed) if is_maxdiff else build_design_rows(state, alternatives, versions, tasks_per_respondent=tasks_per_respondent, seed=seed))
+        if not is_maxdiff and method not in {"full-factorial", "bayesian-d-optimal"}:
+            raise InvalidInput("CBC design method must be bayesian-d-optimal or full-factorial.", {"method": method})
+        if priors is not None and (is_maxdiff or method != "bayesian-d-optimal"):
+            raise InvalidInput("--priors is supported only with --method bayesian-d-optimal.", {"method": method})
+        if is_maxdiff:
+            rows, design_info = build_maxdiff_design_rows(state, alternatives, versions, tasks_per_respondent, seed)
+        elif method == "bayesian-d-optimal":
+            rows, design_info = build_bayesian_d_optimal_rows(
+                profiles=candidate_profiles(state),
+                dimensions=state["dimensions"],
+                interactions=state.get("interactions", {}),
+                alternatives=alternatives,
+                tasks_per_respondent=tasks_per_respondent,
+                versions=versions,
+                seed=seed,
+                priors_path=priors,
+                option_none=bool(state.get("option_none")),
+            )
+        else:
+            rows, design_info = build_design_rows(state, alternatives, versions, tasks_per_respondent=tasks_per_respondent, seed=seed)
         identifiability = ({"identifiable": design_info["balance"]["valid"], "blocking_issues": [] if design_info["balance"]["valid"] else [{"code": "MAXDIFF_EXPOSURE_IMBALANCE", "message": "Item exposure differs by more than one."}], "balance": design_info["balance"]} if is_maxdiff else design_identifiability({"rows": rows}, state.get("interactions", {})))
         warnings = []
         actual_tasks = design_info.get("actual_tasks_per_respondent", 0)
@@ -1388,10 +1546,12 @@ def design_generate(
                 "alternatives": alternatives,
                 "items_per_task": alternatives if is_maxdiff else None,
                 "versions": versions,
+                "priors": str(priors) if priors else None,
             },
             "seed": seed,
             "schema": design_schema,
             "identifiability": identifiability,
+            "optimality": design_info.get("optimality"),
         }
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
@@ -1501,7 +1661,7 @@ def design_codegen(
 @field_app.command("build")
 def field_build(
     ctx: typer.Context,
-    design: str = typer.Option(..., "--design"),
+    design: str | None = typer.Option(None, "--design"),
     agent_list: str | None = typer.Option(None, "--agent-list"),
     job_name: str | None = typer.Option(None, "--job-name"),
     model: str = typer.Option("gpt-5.4-mini", "--model"),
@@ -1525,7 +1685,7 @@ def field_build(
 def _field_build(
     ctx: typer.Context,
     *,
-    design: str,
+    design: str | None,
     agent_list: str | None,
     job_name: str | None,
     model: str,
@@ -1537,22 +1697,27 @@ def _field_build(
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
-        design_event = store.require_design(design)
-        require_identifiable_design(store, design, stage="fielding artifact construction")
+        study_type = store.project()["study_type"]
+        special = study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}
+        if not special and not design:
+            raise InvalidInput("Choice-based fielding requires --design.", {"study_type": study_type})
+        design_event = store.require_design(design) if design else None
+        if design:
+            require_identifiable_design(store, design, stage="fielding artifact construction")
         agents = None
         agent_list_hash = None
         if agent_list:
             agent_definition = agent_list_definition(require_agent_list_state(store, agent_list))
             agents = agent_definition["agents"]
             agent_list_hash = sha256_bytes(json.dumps(agent_definition, sort_keys=True).encode("utf-8"))
-        job = validate_name(job_name or design, "job_name")
+        job = validate_name(job_name or design or study_type, "job_name")
         generation_id = "gen_" + utc_now().replace("-", "").replace(":", "").replace(".", "")
         gen_rel = Path(".green") / "generated" / generation_id
         gen_abs = store.root / gen_rel
         work_rel = Path("green_jobs") / job
         work_abs = store.root / work_rel
-        design_payload = read_artifact_json(store, design_event["path"], "design.parquet")
-        codegen_payload = design_payload if store.project()["study_type"] == "maxdiff" else build_design_payload_for_codegen(design_payload)
+        design_payload = read_artifact_json(store, design_event["path"], "design.parquet") if design_event else {"study_type": study_type, "state": store.state()}
+        codegen_payload = design_payload if special or store.project()["study_type"] == "maxdiff" else build_design_payload_for_codegen(design_payload)
         payload_bytes = json.dumps(codegen_payload, sort_keys=True).encode("utf-8")
         payload_hash = sha256_bytes(payload_bytes)
         project = store.project()
@@ -1576,7 +1741,7 @@ def _field_build(
             "generation_id": generation_id,
             "kind": "edsl-fielding-packages",
             "created_at": utc_now(),
-            "design": {"name": design, "artifact_hash": design_event["artifact_hash"], "payload_hash": payload_hash},
+            "design": {"name": design, "artifact_hash": design_event["artifact_hash"] if design_event else None, "payload_hash": payload_hash},
             "agent_list": {"name": agent_list, "hash": agent_list_hash} if agent_list else None,
             "suggested_model": model,
             "files": [],
@@ -1585,7 +1750,7 @@ def _field_build(
                 "inspect": {"argv": ["ep", "inspect", str(jobs_rel)], "requires_user_approval": False},
                 "cost": {"argv": ["ep", "jobs", "cost", str(jobs_rel)], "requires_user_approval": False, "may_spend_money": False},
                 "execute": {"argv": ["ep", "run", str(jobs_rel), "--model", model, "--output", str(results_rel)], "expected_outputs": [str(results_rel)], "requires_user_approval": True},
-                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(results_rel), "--design", design, "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported"},
+                "import": {"argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", str(results_rel), *( ["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported"},
             },
             "humanize": {
                 "preview": {"argv": ["ep", "humanize", "preview", "--survey", str(survey_rel)]},
@@ -1593,7 +1758,7 @@ def _field_build(
                 "register": {"argv": ["green", "--project-dir", str(store.root), "field", "register", job, "--human-survey", "<uuid>"]},
                 "responses": {"argv": ["ep", "humanize", "responses", "<uuid>", "--output", str(results_rel)]},
             },
-            "record_after": {"command": f"green data import-edsl {results_rel} --design {design} --job-name {job} --name field_run_1"},
+            "record_after": {"command": f"green data import-edsl {results_rel}{f' --design {design}' if design else ''} --job-name {job} --name field_run_1"},
         }
         if dry_run:
             finish(command, store.root, {"dry_run": True, "manifest": manifest}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
@@ -1602,13 +1767,13 @@ def _field_build(
             raise AlreadyExists("fielding job directory", str(work_rel))
         gen_abs.mkdir(parents=True, exist_ok=True)
         write_json(gen_abs / "design_payload.json", codegen_payload)
-        built = build_edsl_artifacts(
+        built = build_special_edsl_artifacts(study_type=study_type, state=store.state(), agents=agents, directory=gen_abs, job_name=job) if special else build_edsl_artifacts(
             design_payload=design_payload,
             dimension_meta=dimension_meta,
             study_description=study_description,
             agents=agents,
             directory=gen_abs,
-            design_name=design,
+            design_name=str(design),
         )
         manifest["edsl"] = {"commits": built["commits"], "question_map": built["question_map"]}
         manifest["files"] = [
@@ -1627,7 +1792,7 @@ def _field_build(
         store.append_event(
             command,
             "code.generated",
-            {"name": job, "kind": "edsl-fielding-packages", "params": {"model": model, "design": design, "agent_list": agent_list}, "input_hash": design_event["artifact_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_rel) if copy_working else None},
+            {"name": job, "kind": "edsl-fielding-packages", "params": {"model": model, "design": design, "agent_list": agent_list}, "input_hash": design_event["artifact_hash"] if design_event else store.state()["head_hash"], "artifact_hash": artifact_hash, "path": str(gen_rel), "copied_to": str(work_rel) if copy_working else None},
         )
         warnings = [{"code": "DEPRECATED_COMMAND", "message": "Use `green field build` for new workflows."}] if command == "green design codegen" else []
         finish(command, store.root, {"manifest": manifest}, artifacts={"generated": str(gen_abs), "working": str(work_abs) if copy_working else None, "jobs": str(work_abs / "jobs.ep") if copy_working else str(gen_abs / "jobs.ep")}, warnings=warnings, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
@@ -1708,14 +1873,26 @@ def design_task_summary(store: Store, design_name: str) -> dict:
 
 
 @plan_app.command("field")
-def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), job_name: str | None = typer.Option(None, "--job-name")) -> None:
+def plan_field(ctx: typer.Context, design: str | None = typer.Option(None, "--design"), job_name: str | None = typer.Option(None, "--job-name")) -> None:
     opts = ctx_opts(ctx)
     try:
         progress(opts, "green plan field", "start", "Preparing fielding plan.", design=design, job_name=job_name or design)
         store = store_from_ctx(ctx)
-        require_identifiable_design(store, design, stage="fielding planning")
-        summary = design_task_summary(store, design)
-        job = job_name or design
+        special = store.project()["study_type"] in {"gabor-granger", "van-westendorp", "kano", "turf"}
+        if not special and not design:
+            raise InvalidInput("Choice-based fielding plans require --design.", {"study_type": store.project()["study_type"]})
+        if design:
+            require_identifiable_design(store, design, stage="fielding planning")
+        job = job_name or design or store.project()["study_type"]
+        if design:
+            summary = design_task_summary(store, design)
+        else:
+            generated_item = store.state()["generated"].get(job)
+            if not generated_item:
+                raise NotFound("fielding job", job)
+            package_root = store.root / Path(generated_item.get("copied_to") or generated_item["path"])
+            question_map = json.loads((package_root / "question-map.json").read_text(encoding="utf-8"))
+            summary = {"n_tasks": len(question_map), "n_rows": len(question_map)}
         name = f"field_{job}"
         generated_params = store.state()["generated"].get(job, {}).get("params", {})
         expected_interviews = len(agent_list_definition(require_agent_list_state(store, generated_params.get("agent_list")))["agents"]) if generated_params.get("agent_list") else 3
@@ -1746,9 +1923,9 @@ def plan_field(ctx: typer.Context, design: str = typer.Option(..., "--design"), 
                 {"stage": "inspect", "cwd": ".", "argv": ["ep", "inspect", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False},
                 {"stage": "cost", "cwd": ".", "argv": ["ep", "jobs", "cost", f"green_jobs/{job}/jobs.ep"], "expected_outputs": [], "requires_user_approval": False, "may_spend_money": False},
                 {"stage": "execute", "cwd": ".", "argv": ["ep", "run", f"green_jobs/{job}/jobs.ep", "--model", suggested_model, "--output", f"green_jobs/{job}/results.ep"], "expected_outputs": [f"green_jobs/{job}/results.ep"], "requires_user_approval": True},
-                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results.ep", "--design", design, "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
+                {"stage": "import", "cwd": ".", "argv": ["green", "--project-dir", str(store.root), "data", "import-edsl", f"green_jobs/{job}/results.ep", *(["--design", design] if design else []), "--job-name", job, "--name", "field_run_1"], "expected_event": "data.imported", "requires_user_approval": False},
             ],
-            "record_after": {"command": f"green data import-edsl green_jobs/{job}/results.ep --design {design} --job-name {job} --name field_run_1"},
+            "record_after": {"command": f"green data import-edsl green_jobs/{job}/results.ep{f' --design {design}' if design else ''} --job-name {job} --name field_run_1"},
         }
         progress(opts, "green plan field", "write", "Writing durable plan artifact.", name=name)
         event, abs_path = write_plan_artifact(store, "green plan field", name, "field", {"design": design, "job_name": job}, plan)
@@ -1766,8 +1943,6 @@ def plan_estimate(ctx: typer.Context, data: str = typer.Option(..., "--data"), m
         if method not in {"mnl", "hb", "latent-class"}:
             raise InvalidInput("Estimate method must be mnl, hb, or latent-class.", {"method": method})
         store = store_from_ctx(ctx)
-        if store.project()["study_type"] == "maxdiff" and method != "mnl":
-            raise ValidationFailed("Only pooled MNL is implemented for MaxDiff.", {"study_type": "maxdiff", "method": method}, "Use `green plan estimate --method mnl`.")
         validate_name(name, "model")
         data_event = require_data_event(store, data)
         quality = quality_for_data(store, data_event)
@@ -1845,6 +2020,18 @@ def respondent_ids_from_responses(responses: list[dict]) -> list[str]:
 
 
 def quality_for_data(store: Store, data_event: dict) -> dict:
+    study_type = store.project()["study_type"]
+    if study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}:
+        rows = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
+        issues = []
+        warnings = []
+        if not rows:
+            issues.append({"code": "NO_RESPONSES", "message": "The data set contains no responses."})
+        if study_type == "van-westendorp":
+            inversions = sum(not (float(r["too_cheap"]) <= float(r["bargain"]) <= float(r["expensive"]) <= float(r["too_expensive"])) for r in rows)
+            if inversions:
+                warnings.append({"code": "PRICE_ORDER_INVERSIONS", "message": f"{inversions} respondents gave price thresholds out of order."})
+        return {"valid": not issues, "blocking_issues": issues, "warnings": warnings, "n_response_rows": len(rows)}
     design_name = (data_event.get("design_ref") or {}).get("name")
     if not design_name:
         raise ValidationFailed("Data set has no design reference.", {"data": data_event.get("name")})
@@ -1997,14 +2184,18 @@ def data_import(ctx: typer.Context, file: Path, design: str = typer.Option(..., 
 def data_import_edsl(
     ctx: typer.Context,
     results_file: Path,
-    design: str = typer.Option(..., "--design"),
+    design: str | None = typer.Option(None, "--design"),
     name: str = typer.Option(..., "--name"),
     job_name: str | None = typer.Option(None, "--job-name"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
-        design_event = store.require_design(design)
+        study_type = store.project()["study_type"]
+        special = study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}
+        if not special and not design:
+            raise InvalidInput("Choice-based results require --design.", {"study_type": study_type})
+        design_event = store.require_design(design) if design else None
         if name in store.state()["data"]:
             raise AlreadyExists("data", name)
         if not results_file.is_absolute():
@@ -2014,7 +2205,7 @@ def data_import_edsl(
             raise NotFound("results file", str(results_file))
         native_ep = results_file.suffix == ".ep" or results_file.is_dir()
         if native_ep:
-            resolved_job = job_name or design
+            resolved_job = job_name or design or study_type
             generated = store.state()["generated"].get(resolved_job)
             if not generated:
                 raise NotFound("fielding job", resolved_job)
@@ -2023,7 +2214,7 @@ def data_import_edsl(
             if not mapping_path.exists():
                 raise NotFound("fielding question map", str(mapping_path))
             parsed = normalize_results(results_file, json.loads(mapping_path.read_text(encoding="utf-8")))
-            parsed.update({"design_hash": design_event["artifact_hash"], "source_results": str(results_file)})
+            parsed.update({"design_hash": design_event["artifact_hash"] if design_event else None, "source_results": str(results_file)})
             raw = json.dumps(parsed, indent=2) + "\n"
         else:
             raw = results_file.read_text(encoding="utf-8")
@@ -2032,7 +2223,7 @@ def data_import_edsl(
             except json.JSONDecodeError as exc:
                 raise InvalidInput("EDSL results must be a Results `.ep` package or legacy normalized JSON.", {"path": str(results_file)}) from exc
         observed_hash = parsed.get("design_hash")
-        if observed_hash and observed_hash != design_event["artifact_hash"]:
+        if observed_hash and design_event and observed_hash != design_event["artifact_hash"]:
             raise ValidationFailed(
                 "The EDSL results do not match the referenced design.",
                 {"expected": design_event["artifact_hash"], "observed": observed_hash},
@@ -2068,7 +2259,7 @@ def data_import_edsl(
             "kind": "data",
             "source": str(results_file),
             "source_hash": source_hash,
-            "design_ref": {"name": design, "hash": design_event["artifact_hash"]},
+            "design_ref": {"name": design, "hash": design_event["artifact_hash"] if design_event else None},
             "n_respondents": len(respondent_ids),
             "n_response_rows": len(responses),
             "n_agent_traits": len(agent_traits),
@@ -2092,6 +2283,57 @@ def data_import_edsl(
         finish("green data import-edsl", store.root, {"data": meta}, artifacts=artifacts, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green data import-edsl", None, exc, opts.human)
+
+
+def _import_special_rows(ctx: typer.Context, file: Path, name: str, expected_type: str, required: set[str], command: str) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        actual_type = store.project()["study_type"]
+        if actual_type != expected_type:
+            raise InvalidInput(f"This command requires a {expected_type} project.", {"study_type": actual_type})
+        validate_name(name, "data")
+        if name in store.state()["data"]:
+            raise AlreadyExists("data", name)
+        if not file.is_absolute() and (store.root / file).exists():
+            file = store.root / file
+        if not file.exists():
+            raise NotFound("data file", str(file))
+        if file.suffix.lower() == ".csv":
+            with file.open(newline="", encoding="utf-8") as handle:
+                rows = list(csv.DictReader(handle))
+        else:
+            parsed = json.loads(file.read_text(encoding="utf-8"))
+            rows = parsed.get("responses", parsed) if isinstance(parsed, dict) else parsed
+        if not isinstance(rows, list):
+            raise InvalidInput("Import data must be a CSV or a JSON response list.", {"path": str(file)})
+        missing = sorted(required - set(rows[0] if rows else {}))
+        if missing:
+            raise InvalidInput("Import data is missing required columns.", {"missing": missing, "required": sorted(required)})
+        written = write_response_data_artifact(store, name, rows, str(file), file_hash(file), "", "", command, "data.imported", {"study_type": expected_type, "schema": f"{expected_type}-responses-v1"})
+        finish(command, store.root, {"data": written["meta"]}, artifacts={"data": str(written["path"])}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail(command, None, exc, opts.human)
+
+
+@data_app.command("import-gg")
+def data_import_gg(ctx: typer.Context, file: Path, name: str = typer.Option(..., "--name")) -> None:
+    _import_special_rows(ctx, file, name, "gabor-granger", {"respondent_id", "price", "purchase"}, "green data import-gg")
+
+
+@data_app.command("import-vw")
+def data_import_vw(ctx: typer.Context, file: Path, name: str = typer.Option(..., "--name")) -> None:
+    _import_special_rows(ctx, file, name, "van-westendorp", {"respondent_id", "too_cheap", "bargain", "expensive", "too_expensive"}, "green data import-vw")
+
+
+@data_app.command("import-kano")
+def data_import_kano(ctx: typer.Context, file: Path, name: str = typer.Option(..., "--name")) -> None:
+    _import_special_rows(ctx, file, name, "kano", {"respondent_id", "feature_id", "functional", "dysfunctional"}, "green data import-kano")
+
+
+@data_app.command("import-turf")
+def data_import_turf(ctx: typer.Context, file: Path, name: str = typer.Option(..., "--name")) -> None:
+    _import_special_rows(ctx, file, name, "turf", {"respondent_id", "item_id", "selected"}, "green data import-turf")
 
 
 @data_app.command("quality")
@@ -2205,6 +2447,8 @@ def estimate_mnl(
             "converged": analysis.get("converged"),
             "optimizer_message": analysis.get("optimizer_message"),
             "ranking": analysis.get("ranking"),
+            "contrasts": analysis.get("contrasts"),
+            "covariance": analysis.get("covariance"),
             "n_comparisons": analysis.get("n_comparisons"),
             "importance": analysis["importance"],
             "constraints": constraint_checks,
@@ -2253,8 +2497,7 @@ def estimate_hb(
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
-        if store.project()["study_type"] == "maxdiff":
-            raise ValidationFailed("MaxDiff hierarchical Bayes is not implemented yet.", {"study_type": "maxdiff"}, "Use `green estimate mnl` for the pooled paired estimator.")
+        is_maxdiff = store.project()["study_type"] == "maxdiff"
         validate_name(name, "model")
         if iterations < 1:
             raise InvalidInput("Iterations must be positive.", {"iterations": iterations})
@@ -2317,15 +2560,15 @@ def estimate_hb(
             "updated_at": utc_now(),
         })
         current_state = store.state()
-        analysis = fit_hb(design_payload, responses_payload, current_state.get("interactions", {}), seed=seed, iterations=iterations)
+        analysis = fit_maxdiff_hb(design_payload, responses_payload, seed=seed, iterations=iterations) if is_maxdiff else fit_hb(design_payload, responses_payload, current_state.get("interactions", {}), seed=seed, iterations=iterations)
         progress(opts, "green estimate hb", "write", "Writing model artifacts.", respondents=analysis["n_respondents"])
         write_table_payload(abs_dir / "coefficients.parquet", analysis["coefficients"], artifact_kind="model-coefficients", project=store.project(), schema="choice-counts-coefficients-v1", row_key="coefficients")
         write_table_payload(abs_dir / "respondent_coefficients.parquet", analysis["respondent_coefficients"], artifact_kind="respondent-coefficients", project=store.project(), schema="respondent-coefficients-v1", row_key="respondent_coefficients")
         constraints = current_state.get("constraints", {})
-        constraint_checks = constraint_diagnostics(analysis["coefficients"], constraints, current_state.get("dimensions", {}))
+        constraint_checks = [] if is_maxdiff else constraint_diagnostics(analysis["coefficients"], constraints, current_state.get("dimensions", {}))
         diagnostics = {
             "method": analysis["method"],
-            "note": "Empirical-Bayes HB MAP estimator: respondent utilities are shrunk toward pooled MNL utilities.",
+            "note": "Empirical-Bayes MaxDiff MAP: respondent item utilities are shrunk toward pooled Bradley-Terry utilities." if is_maxdiff else "Empirical-Bayes HB MAP estimator: respondent utilities are shrunk toward pooled MNL utilities.",
             "n_response_rows": analysis["n_response_rows"],
             "n_tasks": analysis["n_tasks"],
             "n_respondents": analysis["n_respondents"],
@@ -2337,6 +2580,7 @@ def estimate_hb(
             "posterior_sd_mean": analysis.get("posterior_sd_mean"),
             "posterior_draws_recorded": analysis.get("posterior_draws_recorded"),
             "importance": analysis["importance"],
+            "ranking": analysis.get("ranking"),
             "constraints": constraint_checks,
             "interactions": sorted(current_state.get("interactions", {}).values(), key=lambda item: item["dimensions"]),
             "reference_levels": current_state.get("reference_levels", {}),
@@ -2398,8 +2642,7 @@ def estimate_latent_class(
     opts = ctx_opts(ctx)
     try:
         store = store_from_ctx(ctx)
-        if store.project()["study_type"] == "maxdiff":
-            raise ValidationFailed("MaxDiff latent-class estimation is not implemented yet.", {"study_type": "maxdiff"}, "Use `green estimate mnl` for the pooled paired estimator.")
+        is_maxdiff = store.project()["study_type"] == "maxdiff"
         validate_name(name, "model")
         if iterations < 1:
             raise InvalidInput("Iterations must be positive.", {"iterations": iterations})
@@ -2463,23 +2706,26 @@ def estimate_latent_class(
             return
         progress(opts, "green estimate latent-class", "start", "Fitting latent-class MNL.", data=data, name=name, classes=classes, iterations=iterations, seed=seed)
         current_state = store.state()
-        analysis = fit_latent_class(design_payload, responses_payload, current_state.get("interactions", {}), classes=class_value, seed=seed, iterations=iterations)
+        analysis = fit_maxdiff_latent_class(design_payload, responses_payload, classes=class_value, seed=seed, iterations=iterations) if is_maxdiff else fit_latent_class(design_payload, responses_payload, current_state.get("interactions", {}), classes=class_value, seed=seed, iterations=iterations)
         rel_dir = Path(".green") / "models" / name
         abs_dir = store.root / rel_dir
         abs_dir.mkdir(parents=True, exist_ok=True)
         write_table_payload(abs_dir / "coefficients.parquet", analysis["coefficients"], artifact_kind="model-coefficients", project=store.project(), schema="choice-counts-coefficients-v1", row_key="coefficients")
         write_table_payload(abs_dir / "class_coefficients.parquet", analysis["class_coefficients"], artifact_kind="class-coefficients", project=store.project(), schema="class-coefficients-v1", row_key="class_coefficients")
         write_table_payload(abs_dir / "class_membership.parquet", analysis["class_membership"], artifact_kind="class-membership", project=store.project(), schema="class-membership-v1", row_key="class_membership")
-        constraint_checks = constraint_diagnostics(analysis["coefficients"], current_state.get("constraints", {}), current_state.get("dimensions", {}))
+        constraint_checks = [] if is_maxdiff else constraint_diagnostics(analysis["coefficients"], current_state.get("constraints", {}), current_state.get("dimensions", {}))
         diagnostics = {
             "method": analysis["method"],
-            "note": "Latent-class MNL fitted with EM over respondent-level class membership.",
+            "note": "Latent-class Bradley-Terry model fitted with EM over respondent-level membership." if is_maxdiff else "Latent-class MNL fitted with EM over respondent-level class membership.",
             "n_response_rows": analysis["n_response_rows"],
             "n_tasks": analysis["n_tasks"],
             "n_respondents": analysis["n_respondents"],
             "n_classes": analysis["n_classes"],
             "selected_by": analysis["selected_by"],
             "class_weights": analysis["class_weights"],
+            "ranking": analysis.get("ranking"),
+            "bic": analysis.get("bic"),
+            "candidate_bic": analysis.get("candidate_bic"),
             "iterations": iterations,
             "seed": seed,
             "log_likelihood": analysis["log_likelihood"],
@@ -2570,7 +2816,7 @@ def report_maxdiff(ctx: typer.Context, model: str) -> None:
         model_event = require_model_event(store, model)
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
         ranking = diagnostics.get("ranking") or sorted(read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"], key=lambda row: -row["estimate"])
-        finish("green report maxdiff", store.root, {"model": model, "method": diagnostics.get("method"), "ranking": ranking, "n_tasks": diagnostics.get("n_tasks"), "n_comparisons": diagnostics.get("n_comparisons"), "log_likelihood": diagnostics.get("log_likelihood")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report maxdiff", store.root, {"model": model, "method": diagnostics.get("method"), "ranking": ranking, "contrasts": diagnostics.get("contrasts", []), "n_tasks": diagnostics.get("n_tasks"), "n_comparisons": diagnostics.get("n_comparisons"), "log_likelihood": diagnostics.get("log_likelihood")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report maxdiff", None, exc, opts.human)
 
@@ -2751,6 +2997,16 @@ def report_wtp(
 
 
 def report_payload(store: Store, kind: str, input_name: str, attribute: str | None = None) -> dict:
+    if kind in {"gabor-granger", "van-westendorp", "kano", "turf"}:
+        data_event = require_data_event(store, input_name)
+        rows = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
+        result = {
+            "gabor-granger": lambda: analyze_gabor_granger(rows),
+            "van-westendorp": lambda: analyze_van_westendorp(rows),
+            "kano": lambda: analyze_kano(rows),
+            "turf": lambda: analyze_turf(rows),
+        }[kind]()
+        return {"kind": kind, "input": input_name, "provenance": {"data_ref": {"name": input_name, "hash": data_event["artifact_hash"]}}, **result}
     model_event = require_model_event(store, input_name)
     diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
     provenance = {
@@ -2763,6 +3019,10 @@ def report_payload(store: Store, kind: str, input_name: str, attribute: str | No
     }
     if kind == "importance":
         return {"kind": kind, "input": input_name, "provenance": provenance, "importance": diagnostics.get("importance", [])}
+    if kind == "maxdiff":
+        if store.project()["study_type"] != "maxdiff":
+            raise InvalidInput("MaxDiff reports require a MaxDiff project.", {"study_type": store.project()["study_type"]})
+        return {"kind": kind, "input": input_name, "provenance": provenance, "ranking": diagnostics.get("ranking", []), "contrasts": diagnostics.get("contrasts", []), "n_tasks": diagnostics.get("n_tasks"), "n_comparisons": diagnostics.get("n_comparisons"), "log_likelihood": diagnostics.get("log_likelihood")}
     if kind == "partworths":
         coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         if attribute:
@@ -2773,7 +3033,49 @@ def report_payload(store: Store, kind: str, input_name: str, attribute: str | No
         price_dimension = infer_price_dimension(dimensions, None)
         coefficients = read_artifact_json(store, model_event["path"], "coefficients.parquet")["coefficients"]
         return {"kind": kind, "input": input_name, "attribute": attribute, "provenance": provenance, **calculate_wtp(coefficients, dimensions, price_dimension, attribute)}
-    raise InvalidInput("Report kind is not implemented in this milestone.", {"kind": kind}, "Use `importance`, `partworths`, or `wtp`.")
+    raise InvalidInput("Report kind is not implemented.", {"kind": kind}, "Use `importance`, `partworths`, `wtp`, or `maxdiff`.")
+
+
+def _special_report(ctx: typer.Context, data: str, kind: str, *, threshold: float = 0.5, max_items: int = 3) -> None:
+    opts = ctx_opts(ctx)
+    try:
+        store = store_from_ctx(ctx)
+        expected = {"gabor-granger": "gabor-granger", "van-westendorp": "van-westendorp", "kano": "kano", "turf": "turf"}[kind]
+        if store.project()["study_type"] != expected:
+            raise InvalidInput(f"This report requires a {expected} project.", {"study_type": store.project()["study_type"]})
+        event = require_data_event(store, data)
+        rows = read_artifact_json(store, event["path"], "responses.parquet").get("responses", [])
+        if kind == "gabor-granger":
+            result = analyze_gabor_granger(rows, threshold)
+        elif kind == "van-westendorp":
+            result = analyze_van_westendorp(rows)
+        elif kind == "kano":
+            result = analyze_kano(rows)
+        else:
+            result = analyze_turf(rows, max_items)
+        finish(f"green report {kind}", store.root, {"data": data, **result}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+    except Exception as exc:
+        fail(f"green report {kind}", None, exc, opts.human)
+
+
+@report_app.command("gabor-granger")
+def report_gabor_granger(ctx: typer.Context, data: str, threshold: float = typer.Option(0.5, "--threshold")) -> None:
+    _special_report(ctx, data, "gabor-granger", threshold=threshold)
+
+
+@report_app.command("van-westendorp")
+def report_van_westendorp(ctx: typer.Context, data: str) -> None:
+    _special_report(ctx, data, "van-westendorp")
+
+
+@report_app.command("kano")
+def report_kano(ctx: typer.Context, data: str) -> None:
+    _special_report(ctx, data, "kano")
+
+
+@report_app.command("turf")
+def report_turf(ctx: typer.Context, data: str, max_items: int = typer.Option(3, "--max-items", min=1)) -> None:
+    _special_report(ctx, data, "turf", max_items=max_items)
 
 
 def render_report_markdown(payload: dict) -> str:
@@ -2803,8 +3105,63 @@ def render_report_markdown(payload: dict) -> str:
         lines.extend(["| Dimension | Level | Utility | WTP |", "|---|---|---:|---:|"])
         for row in payload.get("wtp", []):
             lines.append(f"| {row['dimension']} | {row['level']} | {fmt_number(row['estimate'])} | {fmt_number(row['wtp'])} |")
+    elif payload["kind"] == "maxdiff":
+        lines.extend(["| Rank | Item | Utility | SE | Preference share | Best − worst |", "|---:|---|---:|---:|---:|---:|"])
+        for row in payload.get("ranking", []):
+            lines.append(f"| {row['rank']} | {row.get('item_label') or row['level']} | {fmt_number(row['estimate'])} | {fmt_number(row.get('standard_error'))} | {100 * row.get('preference_share', 0):.1f}% | {row.get('best_minus_worst', 0)} |")
+    else:
+        lines.extend(["```json", json.dumps({key: value for key, value in payload.items() if key != "provenance"}, indent=2), "```"])
     lines.append("")
     return "\n".join(lines)
+
+
+def render_report_svg(payload: dict) -> str:
+    if payload["kind"] == "maxdiff":
+        rows = [{"label": row.get("item_label") or row["level"], "value": float(row["estimate"]), "se": float(row.get("standard_error") or 0)} for row in payload.get("ranking", [])]
+        title = "MaxDiff utilities with 95% confidence intervals"
+    elif payload["kind"] == "importance":
+        rows = [{"label": row["dimension"], "value": float(row["importance"]), "se": 0.0} for row in payload.get("importance", [])]
+        title = "Relative attribute importance"
+    elif payload["kind"] == "partworths":
+        rows = [{"label": f"{row['dimension']}: {row['level']}", "value": float(row["estimate"]), "se": float(row.get("standard_error") or 0)} for row in payload.get("partworths", []) if not row.get("interaction")]
+        title = "Part-worth utilities"
+    elif payload["kind"] == "wtp":
+        rows = [{"label": f"{row['dimension']}: {row['level']}", "value": float(row["wtp"]), "se": 0.0} for row in payload.get("wtp", [])]
+        title = "Willingness to pay"
+    elif payload["kind"] == "gabor-granger":
+        rows = [{"label": f"${row['price']:g}", "value": float(row["monotone_rate"]), "se": 0.0} for row in payload.get("curve", [])]
+        title = "Purchase intent by price"
+    elif payload["kind"] == "van-westendorp":
+        rows = [{"label": key, "value": float(value["price"]), "se": 0.0} for key, value in payload.get("points", {}).items()]
+        title = "Van Westendorp price points"
+    elif payload["kind"] == "kano":
+        rows = [{"label": row["feature_id"], "value": float(row.get("satisfaction") or 0), "se": 0.0} for row in payload.get("features", [])]
+        title = "Kano satisfaction coefficients"
+    else:
+        rows = [{"label": "+".join(row["items"]), "value": float(row["reach_rate"]), "se": 0.0} for row in payload.get("solutions", [])[:10]]
+        title = "TURF reach"
+    width, left, right, top, row_height = 900, 300, 40, 64, 42
+    height = top + max(1, len(rows)) * row_height + 58
+    lows = [row["value"] - 1.96 * row["se"] for row in rows] + [0.0]
+    highs = [row["value"] + 1.96 * row["se"] for row in rows] + [0.0]
+    low, high = min(lows), max(highs)
+    padding = max((high - low) * 0.08, 0.05)
+    low, high = low - padding, high + padding
+    scale = (width - left - right) / (high - low)
+    xpos = lambda value: left + (value - low) * scale
+    zero = xpos(0.0)
+    pieces = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img">', '<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#1b211d}.ci{stroke:#36794e;stroke-width:3}.point{fill:#193d29}.zero{stroke:#8b978f;stroke-dasharray:4 4}.axis{stroke:#8b978f}</style>', f'<text x="20" y="30" font-size="20" font-weight="700">{html.escape(title)}</text>', f'<line class="zero" x1="{zero:.1f}" y1="45" x2="{zero:.1f}" y2="{height - 38}"/>']
+    for index, row in enumerate(rows):
+        y = top + index * row_height
+        lo, hi, point = xpos(row["value"] - 1.96 * row["se"]), xpos(row["value"] + 1.96 * row["se"]), xpos(row["value"])
+        pieces.extend([f'<text x="{left - 14}" y="{y + 5}" text-anchor="end" font-size="13">{html.escape(row["label"])}</text>', f'<line class="ci" x1="{lo:.1f}" y1="{y}" x2="{hi:.1f}" y2="{y}"/>', f'<circle class="point" cx="{point:.1f}" cy="{y}" r="5"/>'])
+    pieces.extend([f'<line class="axis" x1="{left}" y1="{height - 35}" x2="{width - right}" y2="{height - 35}"/>', f'<text x="{left}" y="{height - 14}" font-size="11">{low:.2f}</text>', f'<text x="{width - right}" y="{height - 14}" text-anchor="end" font-size="11">{high:.2f}</text>', '</svg>'])
+    return "\n".join(pieces) + "\n"
+
+
+def render_report_html(payload: dict, svg: str) -> str:
+    provenance = html.escape(json.dumps(payload.get("provenance", {}), indent=2))
+    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>green {html.escape(payload["kind"])} report</title><style>body{{max-width:960px;margin:40px auto;padding:0 24px;color:#1b211d;font:16px/1.6 system-ui,sans-serif}}h1{{font-family:Georgia,serif;color:#36794e}}svg{{max-width:100%;height:auto}}details{{margin-top:28px}}pre{{overflow:auto;background:#edf6f0;padding:16px}}</style></head><body><h1>green {html.escape(payload["kind"])} report</h1><p>Model: <code>{html.escape(payload["input"])}</code></p>{svg}<details><summary>Provenance</summary><pre>{provenance}</pre></details></body></html>\n'
 
 
 @report_app.command("save")
@@ -2827,7 +3184,12 @@ def report_save(
         abs_dir.mkdir(parents=True, exist_ok=True)
         write_json(abs_dir / "data.json", payload)
         (abs_dir / "report.md").write_text(render_report_markdown(payload), encoding="utf-8")
+        svg = render_report_svg(payload)
+        (abs_dir / "plot.svg").write_text(svg, encoding="utf-8")
+        (abs_dir / "report.html").write_text(render_report_html(payload, svg), encoding="utf-8")
         artifact_hash = file_hash(abs_dir / "data.json")
+        special = kind in {"gabor-granger", "van-westendorp", "kano", "turf"}
+        input_hash = payload["provenance"]["data_ref"]["hash"] if special else payload["provenance"]["model_ref"]["hash"]
         meta = {
             "name": name,
             "kind": kind,
@@ -2835,7 +3197,7 @@ def report_save(
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
             "path": str(rel_dir),
-            "input_hash": payload["provenance"]["model_ref"]["hash"],
+            "input_hash": input_hash,
             "data_ref": payload["provenance"].get("data_ref"),
             "design_ref": payload["provenance"].get("design_ref"),
         }
@@ -2847,7 +3209,7 @@ def report_save(
         )
         meta["created_by_event"] = event["seq"]
         write_json(abs_dir / "meta.json", meta)
-        finish("green report save", store.root, {"report": meta, "data": payload}, artifacts={"report": str(abs_dir / "report.md"), "data": str(abs_dir / "data.json")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
+        finish("green report save", store.root, {"report": meta, "data": payload}, artifacts={"report": str(abs_dir / "report.md"), "html": str(abs_dir / "report.html"), "plot": str(abs_dir / "plot.svg"), "data": str(abs_dir / "data.json")}, next_steps=phase_state(store)["recommended_next_steps"], human=opts.human)
     except Exception as exc:
         fail("green report save", None, exc, opts.human)
 
@@ -2864,12 +3226,13 @@ def report_inventory(store: Store, required: list[str] | None = None) -> dict:
     for name, event in sorted(state.get("reports", {}).items()):
         data_path = store.root / event["path"] / "data.json"
         model = state.get("models", {}).get(event.get("input_ref"))
+        direct_data = state.get("data", {}).get(event.get("input_ref")) if event.get("kind") in {"gabor-granger", "van-westendorp", "kano", "turf"} else None
         model_data_ref = (model or {}).get("data_ref") or {}
         model_design_ref = (model or {}).get("design_ref") or {}
-        current_data = state.get("data", {}).get(model_data_ref.get("name"))
+        current_data = direct_data or state.get("data", {}).get(model_data_ref.get("name"))
         current_design = state.get("designs", {}).get(model_design_ref.get("name"))
-        data_fresh = bool(current_data and current_data.get("artifact_hash") == model_data_ref.get("hash"))
-        design_fresh = bool(current_design and current_design.get("artifact_hash") == model_design_ref.get("hash"))
+        data_fresh = bool(direct_data) or bool(current_data and current_data.get("artifact_hash") == model_data_ref.get("hash"))
+        design_fresh = bool(direct_data) or bool(current_design and current_design.get("artifact_hash") == model_design_ref.get("hash"))
         quality_valid = False
         if current_data:
             quality_path = store.root / current_data["path"] / "quality.json"
@@ -2879,7 +3242,7 @@ def report_inventory(store: Store, required: list[str] | None = None) -> dict:
                     quality_valid = bool(quality_payload.get("valid") and quality_payload.get("data_hash") == current_data.get("artifact_hash"))
                 except json.JSONDecodeError:
                     quality_valid = False
-        model_converged = False
+        model_converged = bool(direct_data)
         if model:
             diagnostics_path = store.root / model["path"] / "diagnostics.json"
             if diagnostics_path.exists():
@@ -2889,7 +3252,7 @@ def report_inventory(store: Store, required: list[str] | None = None) -> dict:
         nonempty = exists and data_path.stat().st_size > 0
         observed_hash = file_hash(data_path) if nonempty else None
         integrity_ok = observed_hash == event.get("artifact_hash")
-        fresh = bool(model and event.get("input_hash") == model.get("artifact_hash"))
+        fresh = bool((model and event.get("input_hash") == model.get("artifact_hash")) or (direct_data and event.get("input_hash") == direct_data.get("artifact_hash")))
         record = {
             "name": name,
             "kind": event.get("kind"),
@@ -3455,6 +3818,10 @@ app.add_typer(estimate_app, name="estimate")
 app.add_typer(report_app, name="report")
 app.add_typer(market_app, name="market")
 app.add_typer(project_app, name="project")
+app.add_typer(defaults_app, name="defaults")
+app.add_typer(product_app, name="product")
+app.add_typer(price_point_app, name="price-point")
+app.add_typer(feature_app, name="feature")
 
 
 def main() -> None:

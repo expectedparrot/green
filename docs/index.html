@@ -64,18 +64,18 @@
   <p>A real study would define the full sample and recruitment logic here. The example keeps two agents only to make the mechanics easy to inspect.</p>
 
   <h2>4. Generate the choice sets</h2>
-  <pre class="command"><code><span class="program">green</span> design generate <span class="option">--name</span> main <span class="option">--method</span> full-factorial \
+  <pre class="command"><code><span class="program">green</span> design generate <span class="option">--name</span> main <span class="option">--method</span> bayesian-d-optimal \
   <span class="option">--tasks-per-respondent</span> 12 <span class="option">--alternatives</span> 3 \
   <span class="option">--versions</span> 1 <span class="option">--seed</span> 42
 <span class="program">green</span> design inspect main</code></pre>
   <details><summary>Show abbreviated design diagnostics</summary><pre><code>{
   "status": "ok",
   "data": {
-    "design": {"name":"main","schema":"cbc-design-v1","rows":36},
+    "design": {"name":"main","schema":"cbc-design-v1","rows":36,"method":"bayesian-d-optimal"},
     "identifiability": {"identifiable":true,"blocking_issues":[]}
   }
 }</code></pre></details>
-  <p>Twelve tasks with three alternatives produce 36 profile rows. Green checks within-task variation and design-matrix rank before recommending fielding.</p>
+  <p>Twelve tasks with three alternatives produce 36 profile rows. Green greedily maximizes the mean log determinant of expected Fisher information, then checks within-task variation and design-matrix rank before recommending fielding. With no <code>--priors</code> file, coefficient means are zero.</p>
 
   <h2>5. Build the EDSL handoff</h2>
   <pre class="command"><code><span class="program">green</span> field build <span class="option">--design</span> main <span class="option">--job-name</span> laptop \
@@ -164,5 +164,5 @@ wtp         Utility difference divided by the negative price coefficient</code><
 EDSL: inspect → price → approved run → results.ep
 Green: import → quality → estimate → report → verify</code></pre>
   <p>At each arrow, <code>green next</code> reports the current phase, blockers, and one executable next action. Durable state lives under <code>.green/</code>; fielding artifacts live under <code>green_jobs/</code>.</p>
-  <footer>Green · agent-first conjoint and preference studies · <a href="maxdiff.html">Worked MaxDiff tutorial</a></footer>
+  <footer>Green · agent-first conjoint and preference studies · <a href="maxdiff.html">MaxDiff</a> · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="van-westendorp.html">Van Westendorp</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer>
 </main><script src="assets/tutorial.js"></script></body></html>

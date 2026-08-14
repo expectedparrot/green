@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | TURF tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked reach study</p><h1>Maximize portfolio reach with TURF.</h1><p class="lede">Measure item-level preferences and find small combinations that reach the most distinct people.</p>
+<h2>1. Define the candidate set</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> turf
+<span class="program">green</span> item add channels email sms push in_app
+<span class="program">green</span> validate</code></pre><details><summary>Show definition outcome</summary><pre><code>{"valid":true,"items":4}</code></pre></details><p>Stable IDs are used in reach combinations. Labels can change without changing analysis identity.</p>
+<h2>2. Build and inspect questions</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Subscription customer"</span>
+<span class="program">green</span> field build <span class="option">--job-name</span> reach <span class="option">--agent-list</span> panel
+<span class="program">ep</span> inspect green_jobs/reach/jobs.ep
+<span class="program">green</span> plan field <span class="option">--job-name</span> reach</code></pre><details><summary>Show question structure</summary><pre><code>Would you choose or use email?  Yes / No
+Would you choose or use sms?    Yes / No
+…</code></pre></details><p>TURF needs binary item incidence by respondent. Imported observed preferences use exactly the same long-row contract.</p>
+<h2>3. Find incremental reach</h2><pre class="command"><code><span class="program">green</span> data import-turf examples/turf/responses.csv <span class="option">--name</span> channel_use
+<span class="program">green</span> data quality channel_use
+<span class="program">green</span> report turf channel_use <span class="option">--max-items</span> 2
+<span class="program">green</span> report save <span class="option">--name</span> channel_portfolio <span class="option">--kind</span> turf <span class="option">--input</span> channel_use</code></pre><details><summary>Show the real example outcome</summary><pre><code>best two-item set  email + in_app
+people reached     5 of 6
+reach rate         83.3%
+best single item   3 of 6 (50.0%)</code></pre></details><p>Green enumerates feasible combinations up to the requested size and sorts by reach, then parsimony. Ties remain visible in the saved decision data.</p><footer>Green · <a href="kano.html">Kano</a> · <a href="gabor-granger.html">Gabor-Granger</a></footer></main><script src="assets/tutorial.js"></script></body></html>

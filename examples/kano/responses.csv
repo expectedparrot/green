@@ -1,0 +1,13 @@
+respondent_id,feature_id,functional,dysfunctional
+r1,offline,like,dislike
+r2,offline,like,dislike
+r3,offline,like,neutral
+r4,offline,expect,dislike
+r1,sharing,like,neutral
+r2,sharing,like,tolerate
+r3,sharing,neutral,neutral
+r4,sharing,like,neutral
+r1,dark_mode,neutral,dislike
+r2,dark_mode,expect,dislike
+r3,dark_mode,neutral,dislike
+r4,dark_mode,like,dislike

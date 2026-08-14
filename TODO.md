@@ -9,7 +9,7 @@ Implemented:
 - JSON-first Typer CLI with project discovery, `--project-dir`, `--human`, and standard envelopes.
 - Event-sourced project store with hash-chained events and file locking.
 - Generic conjoint study setup: dimensions, levels, design generation, design inspection/validation.
-- EDSL code generation with default agents and custom agent lists.
+- Native git-backed EDSL Survey, AgentList, Jobs, and Results packages with default or custom agents.
 - EDSL result import with design-hash validation and agent trait extraction.
 - Data quality checks for imported CBC-style response rows.
 - `estimate mnl` using maximum-likelihood MNL by default, with centered choice counts retained as a diagnostic mode.
@@ -46,7 +46,7 @@ Implemented:
    - Done: `dimension remove`.
    - Done: `level remove`, `level rename`.
    - Done: `agent remove`, `agent-list clone`, `agent-list delete`.
-   - Todo: `agent-list import`.
+   - Done: `agent-list import --from-json` with unique id/persona validation.
    - Done: `design delete`.
    - Done: `data delete`.
    - Done: `estimate delete`.
@@ -72,7 +72,7 @@ Implemented:
    - Done: add prohibitions.
    - Done: add constraints.
    - Done: add interactions and reference levels.
-   - Move beyond full-factorial selection toward the spec default: Bayesian D-optimal CBC with flat priors.
+   - Done: Bayesian D-optimal CBC is the default, with deterministic candidate-set optimization, flat-zero defaults, optional JSON prior distributions, D-error, and log-determinant diagnostics.
 
 6. Expand planning and approval flows.
    - Done: make `green plan field` write durable plan artifacts with `requires_user_approval: true`.
@@ -91,20 +91,22 @@ Implemented:
    - Done: `market sensitivity`.
    - Done: `market optimize` using grid search.
    - Done: support `--draws` and RFC semantics for market simulation.
-   - Extend `report save` to segment reports and future report kinds.
+   - Done: saved importance, part-worth, WTP, and MaxDiff reports include JSON, Markdown, SVG, and standalone HTML artifacts.
+   - Done: saved Gabor-Granger, Van Westendorp, Kano, and TURF decision reports.
+   - Extend `report save` to segment reports.
 
 9. Implement additional study types.
    - Done: MaxDiff item commands, balanced designs, native `.ep` fielding/import, pooled paired MNL, and ranking reports.
-   - Next: MaxDiff HB, latent classes, posterior intervals, and richer saved reports.
-   - Gabor-Granger: product/price-point commands, import, and report.
-   - Van Westendorp: product command, import, PSM report, inversion quality checks.
-   - Kano: feature commands, import, classification report.
-   - TURF: item commands, import, and reach report.
+   - Done: MaxDiff empirical-Bayes respondent MAP, latent-class Bradley-Terry, covariance-aware contrasts, asymptotic rank uncertainty, preference shares, and saved reports.
+   - Done: Gabor-Granger product/price-point commands, native fielding, import, demand/revenue report, and tutorial.
+   - Done: Van Westendorp product command, native fielding, import, PSM intersections, inversion checks, and tutorial.
+   - Done: Kano feature commands, paired native fielding, import, classification/coefficient report, and tutorial.
+   - Done: TURF item commands, native fielding, import, enumerated reach report, and tutorial.
 
 10. Add defaults and config-file parity.
-    - `green defaults show`.
-    - `green defaults explain <name>`.
-    - `--config <file>` support for commands with flags, with flags overriding YAML/JSON config.
+    - Done: `green defaults show`.
+    - Done: `green defaults explain <name>`.
+    - Done: global `--config <file>` YAML/JSON command defaults, with explicit flags overriding config values.
     - Document methodological citations for defaults.
 
 11. Package structure cleanup.
@@ -132,4 +134,4 @@ pytest -q
 - `estimate hb` is currently an empirical-Bayes MAP estimator rather than full MCMC HB.
 - Segment reports are read-only and not yet supported by `report save`.
 - Generated EDSL jobs are working, but overwrite/replace semantics are still minimal.
-- Study types beyond generic conjoint are recognized but not implemented.
+- Generic conjoint, MaxDiff, Gabor-Granger, Van Westendorp, Kano, and TURF have end-to-end vertical slices.

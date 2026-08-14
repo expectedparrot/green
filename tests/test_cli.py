@@ -1274,6 +1274,16 @@ def test_maxdiff_native_ep_vertical_slice(tmp_path):
     assert all("count_score" in row for row in report["data"]["ranking"])
     assert sum(row["preference_share"] for row in report["data"]["ranking"]) == pytest.approx(1.0)
     assert all(row["best_minus_worst"] == row["best"] - row["worst"] for row in report["data"]["ranking"])
+    assert all(1 <= row["rank_interval"][0] <= row["rank_interval"][1] <= 5 for row in report["data"]["ranking"])
+    assert sum(row["probability_best"] for row in report["data"]["ranking"]) == pytest.approx(1.0)
+    assert len(report["data"]["contrasts"]) == 10
+    assert all(0 <= row["probability_left_higher"] <= 1 for row in report["data"]["contrasts"])
+    hb = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run", "--name", "maxdiff_hb", "--iterations", "5", "--seed", "3"]))
+    assert hb["data"]["model"]["method"] == "maxdiff-hb-map"
+    assert hb["data"]["diagnostics"]["n_respondents"] == 2
+    classes = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "latent-class", "--data", "field_run", "--name", "maxdiff_classes", "--classes", "2", "--iterations", "10", "--seed", "3"]))
+    assert classes["data"]["model"]["method"] == "maxdiff-latent-class"
+    assert classes["data"]["diagnostics"]["n_classes"] == 2
 
     answers[mapping["maxdiff_v1_t1"]["worst_question"]] = mapping["maxdiff_v1_t1"]["options"][0]["label"]
     write_results_ep(project / "green_jobs/main/results-invalid.ep", {"r001": answers, "r002": answers})
@@ -1284,4 +1294,89 @@ def test_maxdiff_native_ep_vertical_slice(tmp_path):
     assert planned["data"]["plan"]["inputs"]["missing_choice_policy"] == "drop-task"
     dropped = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_invalid", "--name", "maxdiff_drop", "--missing-choice-policy", "drop-task"]))
     assert dropped["data"]["diagnostics"]["coverage"]["tasks_excluded"] == 2
+    saved = payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "maxdiff_decision", "--kind", "maxdiff", "--input", "maxdiff_drop"]))
+    assert Path(saved["artifacts"]["plot"]).exists()
+    assert Path(saved["artifacts"]["html"]).exists()
+    assert "95% confidence intervals" in Path(saved["artifacts"]["plot"]).read_text()
     assert payload(runner.invoke(app, ["--project-dir", str(project), "next"]))["data"]["phase"] == "verification-ready"
+
+
+def test_bayesian_d_optimal_design_is_reproducible_and_reports_efficiency(tmp_path):
+    def build(project: Path, name: str):
+        payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "generic-conjoint"]))
+        payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+        payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b", "c"]))
+        payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "tier", "--type", "categorical"]))
+        payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "tier", "basic", "plus", "pro"]))
+        return payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", name, "--method", "bayesian-d-optimal", "--tasks-per-respondent", "8", "--alternatives", "3", "--versions", "1", "--seed", "77"]))
+
+    first_project = tmp_path / "first"
+    second_project = tmp_path / "second"
+    first = build(first_project, "optimal")
+    second = build(second_project, "optimal")
+    assert first["data"]["identifiability"]["identifiable"] is True
+    optimality = first["data"]["design"]["optimality"]
+    assert optimality["criterion"] == "mean-log-determinant"
+    assert optimality["parameters"] == 4
+    assert optimality["selected_sets"] == 8
+    assert optimality["d_error"] > 0
+    assert read_table_payload(first_project / ".green/designs/optimal/design.parquet") == read_table_payload(second_project / ".green/designs/optimal/design.parquet")
+
+
+def test_bayesian_d_optimal_accepts_prior_file_and_rejects_unknown_terms(tmp_path):
+    project = tmp_path / "prior"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "generic-conjoint"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b", "c"]))
+    priors = tmp_path / "priors.json"
+    priors.write_text(json.dumps({"brand=b": {"mean": 0.4, "sd": 0.2}, "brand=c": -0.3}))
+    result = payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "informed", "--method", "bayesian-d-optimal", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "9", "--priors", str(priors)]))
+    assert result["data"]["design"]["optimality"]["prior"]["draws"] == 32
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"unknown=term": 1.0}))
+    failed = runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "bad", "--method", "bayesian-d-optimal", "--tasks-per-respondent", "4", "--alternatives", "2", "--versions", "1", "--seed", "9", "--priors", str(bad)])
+    assert failed.exit_code == 1
+    assert json.loads(failed.output)["errors"][0]["code"] == "INVALID_INPUT"
+
+
+def test_defaults_config_precedence_and_agent_list_import(tmp_path):
+    shown = payload(runner.invoke(app, ["defaults", "show"]))
+    assert shown["data"]["defaults"]["design.method"] == "bayesian-d-optimal"
+    explained = payload(runner.invoke(app, ["defaults", "explain", "design.method"]))
+    assert "Fisher information" in explained["data"]["reason"]
+
+    project = tmp_path / "configured"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "generic-conjoint"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "a", "b", "c"]))
+    config = tmp_path / "green.yaml"
+    config.write_text("commands:\n  design:\n    generate:\n      name: configured\n      method: full-factorial\n      tasks_per_respondent: 2\n      alternatives: 2\n      versions: 1\n      seed: 88\n")
+    configured = payload(runner.invoke(app, ["--config", str(config), "--project-dir", str(project), "design", "generate", "--seed", "99"]))
+    assert configured["data"]["design"]["method"] == "full-factorial"
+    assert configured["data"]["design"]["seed"] == 99
+
+    agents = tmp_path / "agents.json"
+    agents.write_text(json.dumps([{"id": "buyer_a", "persona": "A careful buyer", "traits": {"segment": "careful"}}, {"persona": "A fast-moving buyer", "traits": {"segment": "speed"}}]))
+    imported = payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "import", "panel", "--from-json", str(agents)]))
+    assert imported["data"]["n_imported"] == 2
+    assert [row["id"] for row in imported["data"]["agent_list"]["agents"]] == ["buyer_a", "r002"]
+
+
+def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path):
+    project = tmp_path / "pricing"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "gabor-granger"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "product", "describe", "box", "--description", "Meal box"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "price-point", "add", "20", "30", "40"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--persona", "Shopper"]))
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "pricing", "--agent-list", "panel"]))
+    assert built["data"]["manifest"]["design"]["name"] is None
+    assert (project / "green_jobs/pricing/jobs.ep").exists()
+    csv_path = tmp_path / "responses.csv"
+    csv_path.write_text("respondent_id,price,purchase\nr1,20,yes\nr1,30,yes\nr1,40,no\nr2,20,yes\nr2,30,no\nr2,40,no\n")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-gg", str(csv_path), "--name", "observed"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "observed"]))
+    report = payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "decision", "--kind", "gabor-granger", "--input", "observed"]))
+    assert report["data"]["data"]["acceptable_price"] == 30
+    inventory = payload(runner.invoke(app, ["--project-dir", str(project), "report", "list"]))
+    assert inventory["data"]["valid"] is True

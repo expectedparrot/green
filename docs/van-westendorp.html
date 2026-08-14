@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | Van Westendorp tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked pricing study</p><h1>Map acceptable prices with Van Westendorp.</h1><p class="lede">Ask the four canonical price questions, check respondent-level ordering, and calculate PMC, PME, OPP, and IPP.</p>
+<h2>1. Define and field</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> van-westendorp
+<span class="program">green</span> product describe weekly_box <span class="option">--description</span> <span class="string">"Weekly meal box"</span>
+<span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Meal-kit shopper"</span>
+<span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel
+<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre><details><summary>Show the four questions</summary><pre><code>too_cheap     quality becomes questionable
+bargain       a great buy for the money
+expensive     expensive but still considered
+too_expensive no longer considered</code></pre></details><p>The Survey stores numerical answers. Inspect it before an EDSL or Humanize run; execution may cost money and remains approval-gated.</p>
+<h2>2. Import and check</h2><pre class="command"><code><span class="program">green</span> data import-vw examples/van-westendorp/responses.csv <span class="option">--name</span> price_meter
+<span class="program">green</span> data quality price_meter</code></pre><details><summary>Show quality rule</summary><pre><code>too_cheap ≤ bargain ≤ expensive ≤ too_expensive
+inversions: 0 of 8 respondents</code></pre></details><p>Ordering inversions are preserved and warned about. They are diagnostic evidence, not silently repaired answers.</p>
+<h2>3. Interpret the intersections</h2><pre class="command"><code><span class="program">green</span> report van-westendorp price_meter
+<span class="program">green</span> report save <span class="option">--name</span> price_window <span class="option">--kind</span> van-westendorp <span class="option">--input</span> price_meter</code></pre><details><summary>Show the real example outcome</summary><pre><code>PMC  $20   point of marginal cheapness
+PME  $35   point of marginal expensiveness
+OPP  $20   optimal price point
+IPP  $28   indifference price point
+acceptable range  $20–$35</code></pre></details><p>These are empirical CDF intersections on observed thresholds. The reported gap shows how close each finite-sample intersection is.</p><footer>Green · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>

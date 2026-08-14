@@ -13,6 +13,61 @@ class FieldingError(RuntimeError):
     """A native EDSL package could not be built or read."""
 
 
+def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[dict] | None, directory: Path, job_name: str) -> dict[str, Any]:
+    """Build native packages for pricing, Kano, and TURF studies."""
+    try:
+        from edsl import Agent, AgentList, Jobs, QuestionMultipleChoice, QuestionNumerical, Survey
+    except ImportError as error:
+        raise FieldingError("EDSL is required; install Green with the `fielding` extra.") from error
+    questions = []
+    question_map = {}
+    product = state.get("product") or {}
+    label = product.get("name") or "this product"
+    if study_type == "gabor-granger":
+        for index, price in enumerate(state.get("price_points", []), start=1):
+            name = f"purchase_at_{index}"
+            questions.append(QuestionMultipleChoice(question_name=name, question_text=f"Would you buy {label} at ${float(price):g}?", question_options=["Yes", "No"]))
+            question_map[name] = {"kind": study_type, "price": float(price)}
+    elif study_type == "van-westendorp":
+        prompts = {
+            "too_cheap": f"At what price would {label} be so inexpensive that you would question its quality?",
+            "bargain": f"At what price would {label} be a bargain—a great buy for the money?",
+            "expensive": f"At what price would {label} start to seem expensive, but still worth considering?",
+            "too_expensive": f"At what price would {label} be too expensive to consider?",
+        }
+        for name, prompt in prompts.items():
+            questions.append(QuestionNumerical(question_name=name, question_text=prompt, min_value=0))
+            question_map[name] = {"kind": study_type, "field": name}
+    elif study_type == "kano":
+        options = ["Like", "Expect", "Neutral", "Tolerate", "Dislike"]
+        for feature_id, feature in sorted(state.get("features", {}).items()):
+            feature_label = feature.get("label") or feature_id
+            for direction, text in (("functional", f"If {label} had {feature_label}, how would you feel?"), ("dysfunctional", f"If {label} did not have {feature_label}, how would you feel?")):
+                name = f"kano_{feature_id}_{direction}"
+                questions.append(QuestionMultipleChoice(question_name=name, question_text=text, question_options=options))
+                question_map[name] = {"kind": study_type, "feature_id": feature_id, "direction": direction}
+    elif study_type == "turf":
+        for list_items in state.get("item_lists", {}).values():
+            for item_id, item in sorted(list_items.items()):
+                name = f"turf_{item_id}"
+                questions.append(QuestionMultipleChoice(question_name=name, question_text=f"Would you choose or use {item.get('label') or item_id}?", question_options=["Yes", "No"]))
+                question_map[name] = {"kind": study_type, "item_id": item_id}
+    else:
+        raise FieldingError(f"Unsupported study type: {study_type}")
+    survey = Survey(questions)
+    edsl_agents = AgentList([Agent(name=str(a["id"]), traits={**dict(a.get("traits") or {}), "persona": a.get("persona"), "green_respondent_id": str(a["id"])}) for a in agents]) if agents else None
+    jobs = Jobs(survey=survey, agents=edsl_agents) if edsl_agents is not None else Jobs(survey=survey)
+    directory.mkdir(parents=True, exist_ok=True)
+    objects = {"survey": survey, "jobs": jobs, **({"agent_list": edsl_agents} if edsl_agents is not None else {})}
+    commits = {}
+    for kind, value in objects.items():
+        info = value.git.save(directory / f"{kind}.ep", message=f"Build Green fielding artifact {job_name}")
+        commits[kind] = info.get("commit")
+    (directory / "humanize-schema.json").write_text(json.dumps({"questions": {q.question_name: {"optional": False} for q in questions}}, indent=2) + "\n")
+    (directory / "question-map.json").write_text(json.dumps(question_map, indent=2) + "\n")
+    return {"commits": commits, "question_map": question_map}
+
+
 def _display_value(dimension: str, value: Any, metadata: dict[str, dict]) -> str:
     meta = metadata.get(dimension) or {}
     labels = meta.get("level_labels") or {}
@@ -220,7 +275,22 @@ def normalize_results(path: Path, question_map: dict[str, dict]) -> dict[str, An
             "traits": {key: value for key, value in traits.items() if key != "green_respondent_id"},
         }
         answers = item.get("answer") or {}
+        special_rows: dict[tuple[str, str], dict] = {}
         for question_name, mapping in question_map.items():
+            kind = mapping.get("kind")
+            if kind == "gabor-granger":
+                responses.append({"respondent_id": respondent_id, "price": mapping["price"], "purchase": str(answers.get(question_name)).lower() == "yes"})
+                continue
+            if kind == "van-westendorp":
+                special_rows.setdefault((kind, respondent_id), {"respondent_id": respondent_id})[mapping["field"]] = answers.get(question_name)
+                continue
+            if kind == "kano":
+                row = special_rows.setdefault((mapping["feature_id"], respondent_id), {"respondent_id": respondent_id, "feature_id": mapping["feature_id"]})
+                row[mapping["direction"]] = str(answers.get(question_name)).lower()
+                continue
+            if kind == "turf":
+                responses.append({"respondent_id": respondent_id, "item_id": mapping["item_id"], "selected": str(answers.get(question_name)).lower() == "yes"})
+                continue
             if mapping.get("kind") == "maxdiff":
                 best_answer = answers.get(mapping["best_question"])
                 worst_answer = answers.get(mapping["worst_question"])
@@ -256,4 +326,5 @@ def normalize_results(path: Path, question_map: dict[str, dict]) -> dict[str, An
                         "answer_text": raw_answer,
                     }
                 )
+        responses.extend(special_rows.values())
     return {"responses": responses, "agents": list(agents.values())}

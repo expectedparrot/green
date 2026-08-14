@@ -44,7 +44,7 @@ green validate --require-report partworths --require-report importance --require
 
 - `INIT_IN_CODE_DIR`: you ran `green init` in a directory with source files. Usually fine; check you wanted `.green` there.
 - `TASKS_CAPPED`: profile space has fewer combinations than `--tasks-per-respondent`. Reduce the request or add attribute levels.
-- `TASKS_SUBSAMPLED`: `--tasks-per-respondent` is less than a full-factorial covering the profile space. A deterministic (seed-shuffled) subsample is used.
+- `TASKS_SUBSAMPLED`: with explicit `--method full-factorial`, the task request is smaller than full coverage. A deterministic seed-shuffled subset is used. Bayesian D-optimal designs honor the requested task count directly.
 
 ## LLM-agent conjoint pitfalls
 

@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green Gabor-Granger pricing tutorial."><title>Green | Gabor-Granger tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main>
+<p class="kicker">Green · worked pricing study</p><h1>Find a defensible price with Gabor-Granger.</h1><p class="lede">Define a product and price ladder, build inspectable EDSL questions, then turn yes/no purchase intent into demand and revenue curves.</p>
+<h2>1. Define the study</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> gabor-granger <span class="option">--description</span> <span class="string">"Weekly meal subscription"</span>
+<span class="program">green</span> product describe weekly_box <span class="option">--description</span> <span class="string">"Weekly meal box"</span> <span class="option">--unit</span> USD
+<span class="program">green</span> price-point add 20 30 40 50
+<span class="program">green</span> validate</code></pre><details><summary>Show validation outcome</summary><pre><code>{"valid":true,"blocking_issues":[]}</code></pre></details><p>Prices are experimental prompts, not a conjoint dimension. Green asks purchase intent separately at every price.</p>
+<h2>2. Build and review fielding</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Meal-kit shopper"</span>
+<span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel
+<span class="program">ep</span> inspect green_jobs/pricing/jobs.ep
+<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre><details><summary>Show generated question map</summary><pre><code>purchase_at_1 → $20
+purchase_at_2 → $30
+purchase_at_3 → $40
+purchase_at_4 → $50</code></pre></details><p>The plan records four calls per respondent and marks execution as approval-required. The same Jobs package can be sent to Humanize.</p>
+<h2>3. Import real responses</h2><pre class="command"><code><span class="program">green</span> data import-gg examples/gabor-granger/responses.csv <span class="option">--name</span> meal_prices
+<span class="program">green</span> data quality meal_prices</code></pre><details><summary>Show input contract</summary><pre><code>respondent_id,price,purchase
+r1,20,yes
+r1,30,yes
+r1,40,no</code></pre></details><p>The checked-in example contains six respondents and 24 observed price decisions.</p>
+<h2>4. Read and save the decision</h2><pre class="command"><code><span class="program">green</span> report gabor-granger meal_prices <span class="option">--threshold</span> 0.5
+<span class="program">green</span> report save <span class="option">--name</span> pricing_decision <span class="option">--kind</span> gabor-granger <span class="option">--input</span> meal_prices</code></pre><details><summary>Show the result</summary><pre><code>acceptable_price       $40 at a 50% intent threshold
+revenue_maximizing     $30
+purchase intent        $20 100% · $30 83% · $40 50% · $50 0%</code></pre></details><p>Green reports raw and monotonically adjusted intent. The revenue index is price × adjusted intent; it is a screening metric, not a forecast of realized demand.</p>
+<footer>Green · <a href="index.html">Conjoint</a> · <a href="maxdiff.html">MaxDiff</a> · <a href="van-westendorp.html">Van Westendorp</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>

@@ -36,9 +36,13 @@ green data import-edsl green_jobs/main/results.ep \
 green data quality field_run
 green estimate mnl --data field_run --name maxdiff_mnl
 green report maxdiff maxdiff_mnl
+green estimate hb --data field_run --name maxdiff_hb --iterations 1000 --seed 42
+green estimate latent-class --data field_run --name maxdiff_classes --classes auto --seed 42
+green report save --name maxdiff_decision --kind maxdiff --input maxdiff_mnl
 ```
 
 The pooled estimator expands each task into implied winner-loser comparisons
 and fits centered Bradley-Terry item utilities. Reports include best-minus-worst
-count scores and asymptotic utility standard errors. Hierarchical Bayes, latent
-classes, and posterior uncertainty intervals are deferred.
+counts, preference shares, covariance-aware contrasts, confidence intervals,
+and asymptotic rank uncertainty. HB writes respondent-level shrunken item
+utilities; latent class writes class utilities and membership probabilities.

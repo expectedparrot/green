@@ -192,6 +192,23 @@ Do not select the item you chose as best.</code></pre>
   <div class="note"><strong>How to present this to a decision-maker.</strong> Use preference shares for relative allocation and the dot-and-whisker plot for uncertainty. Call them model-derived priority shares, not respondent percentages or forecast market shares. The best-minus-worst counts are an intuitive descriptive check, while the MNL utilities are the inferential result.</div>
   <p>The utilities are relative and sum to zero. In this demonstration panel, privacy leads; setup, exports, and analysis speed form a less clearly separated second group. With only six synthetic personas, the result shows that the pipeline works—not what a market believes.</p>
 
+  <p>For heterogeneity, the same normalized responses also support respondent-level shrinkage and latent preference classes:</p>
+  <pre class="command"><code><span class="program">green</span> estimate hb <span class="option">--data</span> corrected_field_run <span class="option">--name</span> roadmap_hb \
+  <span class="option">--iterations</span> 1000 <span class="option">--seed</span> 42
+<span class="program">green</span> estimate latent-class <span class="option">--data</span> corrected_field_run \
+  <span class="option">--name</span> roadmap_classes <span class="option">--classes</span> auto <span class="option">--seed</span> 42</code></pre>
+  <p>The empirical-Bayes estimator shrinks each respondent’s item utilities toward the pooled result. The latent-class estimator selects among one to four Bradley–Terry mixtures by BIC and saves class membership probabilities. With six example personas, these are workflow demonstrations rather than credible segmentation.</p>
+
+  <p>Persist the decision view, its structured data, provenance, and plot together:</p>
+  <pre class="command"><code><span class="program">green</span> report save <span class="option">--name</span> roadmap_decision \
+  <span class="option">--kind</span> maxdiff <span class="option">--input</span> roadmap_maxdiff</code></pre>
+  <details><summary>Show saved artifacts</summary><pre><code>{
+  "report": ".green/reports/roadmap_decision/report.md",
+  "html": ".green/reports/roadmap_decision/report.html",
+  "plot": ".green/reports/roadmap_decision/plot.svg",
+  "data": ".green/reports/roadmap_decision/data.json"
+}</code></pre></details>
+
   <h2>Reproduce and audit</h2>
   <p>The concise audit record is checked in as <a href="../examples/maxdiff-roadmap/results-summary.json"><code>results-summary.json</code></a>. Green’s live provenance is under <code>.green/</code>; generated EDSL objects and the typed Results package are under <code>green_jobs/</code>.</p>
   <pre class="command"><code><span class="program">green</span> <span class="option">--project-dir</span> examples/maxdiff-roadmap next</code></pre>

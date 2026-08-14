@@ -223,6 +223,9 @@ class Store:
             "project": project,
             "dimensions": {},
             "item_lists": {},
+            "product": None,
+            "price_points": [],
+            "features": {},
             "option_none": False,
             "prohibitions": {},
             "constraints": {},
@@ -275,6 +278,19 @@ class Store:
         if typ == "dimension.added":
             name = payload["name"]
             state["dimensions"][name] = {**payload, "levels": []}
+        elif typ == "product.described":
+            state["product"] = payload
+        elif typ == "price-point.added":
+            if payload["price"] not in state["price_points"]:
+                state["price_points"].append(payload["price"])
+                state["price_points"].sort()
+        elif typ == "price-point.removed":
+            if payload["price"] in state["price_points"]:
+                state["price_points"].remove(payload["price"])
+        elif typ == "feature.added":
+            state["features"][payload["id"]] = payload
+        elif typ == "feature.removed":
+            state["features"].pop(payload["id"], None)
         elif typ == "item.added":
             item_list = state["item_lists"].setdefault(payload["list"], {})
             item_list[payload["item"]] = {"id": payload["item"], "label": payload.get("label") or payload["item"], "attributes": payload.get("attributes") or {}}
@@ -416,6 +432,20 @@ class Store:
             if total < 4:
                 issues.append({"code": "MAXDIFF_TOO_FEW_ITEMS", "message": "MaxDiff requires at least four items."})
             return issues
+        if self.project()["study_type"] == "gabor-granger":
+            state = self.state(); issues = []
+            if not state.get("product"):
+                issues.append({"code": "PRODUCT_MISSING", "message": "Describe the product."})
+            if len(state.get("price_points", [])) < 2:
+                issues.append({"code": "PRICE_POINTS_TOO_FEW", "message": "Gabor-Granger requires at least two price points."})
+            return issues
+        if self.project()["study_type"] == "van-westendorp":
+            return [] if self.state().get("product") else [{"code": "PRODUCT_MISSING", "message": "Describe the product."}]
+        if self.project()["study_type"] == "kano":
+            return [] if self.state().get("features") else [{"code": "FEATURES_MISSING", "message": "Add at least one feature."}]
+        if self.project()["study_type"] == "turf":
+            items = self.state().get("item_lists", {})
+            return [] if sum(len(values) for values in items.values()) >= 2 else [{"code": "TURF_TOO_FEW_ITEMS", "message": "TURF requires at least two items."}]
         return [{"code": "UNIMPLEMENTED_STUDY_TYPE", "message": f"Study type `{self.project()['study_type']}` is not implemented."}]
 
     def ensure_definition_ready(self) -> None:

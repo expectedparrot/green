@@ -14,7 +14,8 @@ part-worths, willingness-to-pay, market-share simulations, and
 sensitivity / grid optimization. Project state lives under `.green/`
 as an event log; CLI output is JSON envelopes by default. MaxDiff supports
 item definition, balanced sets, native `.ep` fielding and Results ingestion,
-pooled paired-MNL utilities, and ranked-item reports.
+pooled paired-MNL utilities, covariance-aware contrasts, asymptotic rank
+uncertainty, preference shares, and saved decision reports with SVG/HTML plots.
 
 Every generated design is checked for within-task attribute variation and
 conditional design-matrix rank. Green blocks fielding and estimation when
@@ -22,6 +23,18 @@ requested effects are unidentified, so an aliased coefficient cannot silently
 surface as apparent zero preference.
 
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
+
+Also see the worked [MaxDiff](docs/maxdiff.html),
+[Gabor-Granger](docs/gabor-granger.html),
+[Van Westendorp](docs/van-westendorp.html), [Kano](docs/kano.html), and
+[TURF](docs/turf.html) tutorials.
+
+The exact worked inputs are checked in under `examples/`: the
+[MaxDiff roadmap study](examples/maxdiff-roadmap/README.md),
+[Gabor-Granger responses](examples/gabor-granger/responses.csv),
+[Van Westendorp responses](examples/van-westendorp/responses.csv),
+[Kano responses](examples/kano/responses.csv), and
+[TURF responses](examples/turf/responses.csv).
 
 **[Open the worked MaxDiff tutorial](https://expectedparrot.github.io/green/maxdiff.html)**
 
@@ -83,6 +96,10 @@ normalize and import the returned results using the exact commands from
 `green next`, continue through quality checks and estimation, and finish with
 saved decision-ready reports. Never use `--force` without my explicit approval.
 ```
+
+Command defaults can be inspected with `green defaults show` and explained with
+`green defaults explain design.method`. A global `--config green.yaml` accepts
+nested command defaults; explicit command-line flags always take precedence.
 
 ## When to use this
 <!-- id: green/when-to-use -->
@@ -325,7 +342,7 @@ each step in the early phases):
    constraints.)
 3. `green validate` — confirm the conjoint definition is internally
    coherent.
-4. `green design generate --method full-factorial` — produce the
+4. `green design generate --method bayesian-d-optimal` — produce the
    choice-task design. (Before this: confirm tasks-per-respondent and
    alternatives-per-task with the user; defaults of 12 and 3 are
    reasonable.)
@@ -442,7 +459,7 @@ green --project-dir ~/laptop-study dimension add screen --type categorical
 green --project-dir ~/laptop-study level add screen 13in 15in 17in
 green --project-dir ~/laptop-study validate
 green --project-dir ~/laptop-study design generate --name main \
-  --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
+  --method bayesian-d-optimal --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
 green --project-dir ~/laptop-study field build --design main --job-name main
 ep inspect ~/laptop-study/green_jobs/main/jobs.ep
 ep run ~/laptop-study/green_jobs/main/jobs.ep --model gpt-5.4-mini \
@@ -532,9 +549,10 @@ For full options, run `green <subcommand> --help`.
 - **After any external fielding run, `data import-edsl` first.** The
   import step normalizes schema and runs quality checks; estimation
   errors before import are usually really import errors.
-- **Default design generator is full-factorial.** Fine for small
-  attribute spaces, explosive otherwise. Keep total levels modest or
-  pre-prune via prohibitions until D-optimal designs land.
+- **Default design generator is Bayesian D-optimal.** With no priors file it
+  uses zero-centered flat priors; pass `--priors priors.json` to optimize the
+  mean log determinant over deterministic normal prior draws. Full-factorial
+  remains available as an explicit compatibility method.
 - **Don't lock attributes too quickly during elicitation.** It's cheap
   to suggest a 4-attribute starter, get the user nodding, then realize
   on probing that one of the four collapses to a near-binary. Validate

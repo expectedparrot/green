@@ -12,29 +12,44 @@ def infer_phase(store: Store | None) -> str:
     if store is None or not store.exists():
         return "no-project"
     state = store.state()
-    is_maxdiff = state["project"]["study_type"] == "maxdiff"
-    if (is_maxdiff and not state.get("item_lists")) or (not is_maxdiff and not state["dimensions"]):
+    study_type = state["project"]["study_type"]
+    is_maxdiff = study_type == "maxdiff"
+    special = study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}
+    empty = {
+        "gabor-granger": not state.get("product") or len(state.get("price_points", [])) < 2,
+        "van-westendorp": not state.get("product"),
+        "kano": not state.get("features"),
+        "turf": not state.get("item_lists"),
+    }.get(study_type, False)
+    if (is_maxdiff and not state.get("item_lists")) or (special and empty) or (not is_maxdiff and not special and not state["dimensions"]):
         return "definition-empty"
     if store.validate_definition():
         return "definition-incomplete"
-    if not state["designs"]:
+    if not state["designs"] and not special:
         if not state["agent_lists"]:
             return "agents-empty"
         if not any(item.get("agents") for item in state["agent_lists"].values()):
             return "agents-populate"
         return "design-ready"
-    relevant_design_name = next(reversed(state["designs"]))
-    if state["generated"]:
-        generated_item = state["generated"][next(reversed(state["generated"]))]
-        relevant_design_name = (generated_item.get("params") or {}).get("design") or relevant_design_name
-    relevant_design = state["designs"][relevant_design_name]
-    relevant_payload = read_table_payload(store.root / relevant_design["path"] / "design.parquet")
-    if not is_maxdiff and not design_identifiability(relevant_payload, state.get("interactions", {}))["identifiable"]:
-        return "invalid-design"
-    if not state["data"]:
-        if not state["generated"] and not state["plans"]:
-            return "fielding-ready"
-        return "awaiting-fielding"
+    if special and not state["data"]:
+        if not state["agent_lists"]:
+            return "agents-empty"
+        if not any(item.get("agents") for item in state["agent_lists"].values()):
+            return "agents-populate"
+        return "fielding-ready" if not state["generated"] else "awaiting-fielding"
+    if not special:
+        relevant_design_name = next(reversed(state["designs"]))
+        if state["generated"]:
+            generated_item = state["generated"][next(reversed(state["generated"]))]
+            relevant_design_name = (generated_item.get("params") or {}).get("design") or relevant_design_name
+        relevant_design = state["designs"][relevant_design_name]
+        relevant_payload = read_table_payload(store.root / relevant_design["path"] / "design.parquet")
+        if not is_maxdiff and not design_identifiability(relevant_payload, state.get("interactions", {}))["identifiable"]:
+            return "invalid-design"
+        if not state["data"]:
+            if not state["generated"] and not state["plans"]:
+                return "fielding-ready"
+            return "awaiting-fielding"
     if state["data"]:
         data_name = next(reversed(state["data"]))
         data_event = state["data"][data_name]
@@ -50,6 +65,10 @@ def infer_phase(store: Store | None) -> str:
         )
         if quality.get("data_hash") != data_event.get("artifact_hash") or (not quality.get("valid") and not covered_by_model):
             return "data-invalid"
+    if special:
+        required = required_report_kinds(state)
+        saved_kinds = {report.get("kind") for report in state["reports"].values()}
+        return "report-ready" if not set(required).issubset(saved_kinds) else "verification-ready"
     if not state["models"]:
         return "data-ready"
     required = required_report_kinds(state)
@@ -60,8 +79,11 @@ def infer_phase(store: Store | None) -> str:
 
 
 def required_report_kinds(state: dict) -> list[str]:
-    if state.get("project", {}).get("study_type") == "maxdiff":
-        return []
+    study_type = state.get("project", {}).get("study_type")
+    if study_type == "maxdiff":
+        return ["maxdiff"]
+    if study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}:
+        return [study_type]
     required = ["partworths", "importance"]
     if any(item.get("type") == "continuous" for item in state.get("dimensions", {}).values()):
         required.append("wtp")
@@ -135,9 +157,11 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         suggested_model = (generated_item.get("params") or {}).get("model") or "gpt-5.4-mini"
         if store and (store.root / results_path).exists():
             return [_bind_step(_step("Register completed fielding results", f"green data import-edsl {results_path} --design {design_name} --job-name {job_name} --name field_run_1", "Register and normalize the native Results package in Green."), store)]
+        special = state.get("project", {}).get("study_type") in {"gabor-granger", "van-westendorp", "kano", "turf"}
+        design_flag = "" if special else f" --design {design_name}"
         if plans:
             return [_bind_step(_step("Run approved EDSL fielding job", f"ep run {jobs_path} --model {suggested_model} --output {results_path}", "Execute the inspected EDSL Jobs package described by the approved fielding plan.", kind="external_run", requires_user_approval=True), store)]
-        return [_bind_step(_step("Review fielding plan", f"green plan field --design {design_name} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command."), store)]
+        return [_bind_step(_step("Review fielding plan", f"green plan field{design_flag} --job-name {job_name}", "Calculate calls, runtime risk, outputs, and the exact import command."), store)]
 
     required_reports = required_report_kinds(state)
     saved_kinds = {item.get("kind") for item in state.get("reports", {}).values()}
@@ -154,7 +178,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
             _step("Add levels", f"green level add {incomplete_dimension} level_a level_b", "Categorical dimensions need at least two levels; replace the suggested labels with real values.", kind="user_input")
         ],
         "design-ready": [
-            _step("Generate design", "green design generate --name main --method full-factorial --tasks-per-respondent 12 --alternatives 2 --versions 1 --seed 42", "The definition is valid and needs a deterministic fielding design; two alternatives remain valid for the smallest supported profile space.")
+            _step("Generate efficient design", "green design generate --name main --method bayesian-d-optimal --tasks-per-respondent 12 --alternatives 2 --versions 1 --seed 42", "Optimize expected Fisher information under flat priors; two alternatives also support the smallest valid profile space.")
         ],
         "agents-empty": [
             _step("Create agent list", "green agent-list create panel", "Create the respondent panel before adding agents.")
@@ -166,7 +190,7 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
             _step("Build EDSL packages", f"green field build --design {design_name} --job-name {design_name} --agent-list {agent_list_name}", "Create inspectable Survey, AgentList, and Jobs packages with a handoff manifest.")
         ],
         "invalid-design": [
-            _step("Regenerate identifiable design", f"green design generate --name {latest_design_name}_redesign --method full-factorial --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 43", "Current choice sets are rank deficient or lack within-task variation; create a new deterministic grouping before fielding.")
+            _step("Regenerate identifiable design", f"green design generate --name {latest_design_name}_redesign --method bayesian-d-optimal --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 43", "Current choice sets are rank deficient or lack within-task variation; optimize a new deterministic design before fielding.")
         ],
         "data-ready": [
             _step("Estimate MNL baseline", f"green estimate mnl --data {data_name} --name mnl_main", "Fit the local pooled baseline after the persisted quality gate passes.")
@@ -192,6 +216,21 @@ def next_steps(phase: str, store: Store | None = None) -> list[dict]:
         steps["data-invalid"] = [_step("Exclude invalid MaxDiff tasks explicitly", f"green estimate mnl --data {data_name} --name maxdiff_mnl --missing-choice-policy drop-task", "Persist an auditable task-level exclusion policy, or correct and re-import the source results.", kind="blocked")]
         if phase == "verification-ready" and models:
             steps["verification-ready"] = [_step("View MaxDiff ranking", f"green report maxdiff {next(reversed(models))}", "Return the ranked item utilities and fit diagnostics.")]
+    study_type = state.get("project", {}).get("study_type")
+    if study_type in {"gabor-granger", "van-westendorp", "kano", "turf"}:
+        definitions = {
+            "gabor-granger": "green product describe product --description 'Product being priced' && green price-point add 10 20 30 40",
+            "van-westendorp": "green product describe product --description 'Product being priced'",
+            "kano": "green feature add feature_a --label 'Feature A'",
+            "turf": "green item add items item_a item_b item_c",
+        }
+        imports = {"gabor-granger": "import-gg", "van-westendorp": "import-vw", "kano": "import-kano", "turf": "import-turf"}
+        steps["definition-empty"] = [_step("Define study inputs", definitions[study_type], "Provide the product, price points, features, or reach items required by this method.", kind="user_input")]
+        steps["fielding-ready"] = [_step("Build EDSL packages", f"green field build --job-name {study_type} --agent-list {agent_list_name}", "Create the method-specific inspectable Survey, AgentList, and Jobs packages.")]
+        if phase == "data-quality":
+            steps["data-quality"] = [_step("Validate imported responses", f"green data quality {data_name}", "Persist the method-specific quality gate.")]
+        if phase == "report-ready":
+            steps["report-ready"] = [_step("Analyze study", f"green report {study_type} {data_name}", "Compute the decision-ready method-specific summary.")]
     return [_bind_step(step, store) for step in steps.get(phase, [])]
 
 

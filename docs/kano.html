@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | Kano tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked feature study</p><h1>Classify product features with Kano.</h1><p class="lede">Pair functional and dysfunctional questions, preserve the response matrix, and distinguish must-be, attractive, and performance features.</p>
+<h2>1. Define features</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> kano
+<span class="program">green</span> feature add offline <span class="option">--label</span> <span class="string">"Offline mode"</span>
+<span class="program">green</span> feature add sharing <span class="option">--label</span> <span class="string">"One-click sharing"</span>
+<span class="program">green</span> feature add dark_mode <span class="option">--label</span> <span class="string">"Dark mode"</span></code></pre><details><summary>Show response scale</summary><pre><code>Like · Expect · Neutral · Tolerate · Dislike</code></pre></details><p>Every feature produces two questions: how the respondent feels when it is present, and when it is absent.</p>
+<h2>2. Build the native jobs</h2><pre class="command"><code><span class="program">green</span> agent-list create panel
+<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Frequent productivity-app user"</span>
+<span class="program">green</span> field build <span class="option">--job-name</span> features <span class="option">--agent-list</span> panel
+<span class="program">ep</span> inspect green_jobs/features/jobs.ep
+<span class="program">green</span> plan field <span class="option">--job-name</span> features</code></pre><details><summary>Show fielding size</summary><pre><code>3 features × 2 paired questions = 6 calls per respondent</code></pre></details><p>The generated <code>question-map.json</code> binds each answer to a stable feature ID and direction.</p>
+<h2>3. Analyze real paired answers</h2><pre class="command"><code><span class="program">green</span> data import-kano examples/kano/responses.csv <span class="option">--name</span> feature_reactions
+<span class="program">green</span> data quality feature_reactions
+<span class="program">green</span> report kano feature_reactions
+<span class="program">green</span> report save <span class="option">--name</span> feature_priorities <span class="option">--kind</span> kano <span class="option">--input</span> feature_reactions</code></pre><details><summary>Show classifications</summary><pre><code>dark_mode  must-be          satisfaction 0.25 · dissatisfaction -1.00
+offline    one-dimensional satisfaction 0.75 · dissatisfaction -0.75
+sharing    attractive       satisfaction 0.75 · dissatisfaction  0.00</code></pre></details><p>The modal category is accompanied by all category counts. Satisfaction and dissatisfaction coefficients retain ambiguity that a single label would hide.</p><footer>Green · <a href="van-westendorp.html">Van Westendorp</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>
