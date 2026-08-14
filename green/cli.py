@@ -2065,13 +2065,15 @@ def quality_for_data(store: Store, data_event: dict) -> dict:
         rows = read_artifact_json(store, data_event["path"], "responses.parquet").get("responses", [])
         issues = []
         warnings = []
+        metrics = {}
         if not rows:
             issues.append({"code": "NO_RESPONSES", "message": "The data set contains no responses."})
         if study_type == "van-westendorp":
             inversions = sum(not (float(r["too_cheap"]) <= float(r["bargain"]) <= float(r["expensive"]) <= float(r["too_expensive"])) for r in rows)
+            metrics = {"inversions": inversions, "inversion_rate": inversions / len(rows) if rows else None}
             if inversions:
                 warnings.append({"code": "PRICE_ORDER_INVERSIONS", "message": f"{inversions} respondents gave price thresholds out of order."})
-        return {"valid": not issues, "blocking_issues": issues, "warnings": warnings, "n_response_rows": len(rows)}
+        return {"valid": not issues, "blocking_issues": issues, "warnings": warnings, "n_response_rows": len(rows), **metrics}
     design_name = (data_event.get("design_ref") or {}).get("name")
     if not design_name:
         raise ValidationFailed("Data set has no design reference.", {"data": data_event.get("name")})

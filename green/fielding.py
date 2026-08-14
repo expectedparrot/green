@@ -49,6 +49,7 @@ def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[d
             questions.append(QuestionMultipleChoice(question_name=name, question_text=f"{product_prompt}\n\nWould you buy this product at a price of {displayed_price}?", question_options=["Yes", "No"]))
             question_map[name] = {"kind": study_type, "price": float(price)}
     elif study_type == "van-westendorp":
+        response_unit = str(product.get("unit") or "USD")
         prompts = {
             "too_cheap": f"{product_prompt}\n\nAt what price would this product be so inexpensive that you would question its quality?",
             "bargain": f"{product_prompt}\n\nAt what price would this product be a bargain—a great buy for the money?",
@@ -56,7 +57,7 @@ def build_special_edsl_artifacts(*, study_type: str, state: dict, agents: list[d
             "too_expensive": f"{product_prompt}\n\nAt what price would this product be too expensive to consider?",
         }
         for name, prompt in prompts.items():
-            questions.append(QuestionNumerical(question_name=name, question_text=prompt, min_value=0))
+            questions.append(QuestionNumerical(question_name=name, question_text=f"{prompt}\n\nEnter a price in {response_unit}.", min_value=0))
             question_map[name] = {"kind": study_type, "field": name}
     elif study_type == "kano":
         options = ["Like", "Expect", "Neutral", "Tolerate", "Dislike"]

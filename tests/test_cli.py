@@ -1398,3 +1398,28 @@ def test_gabor_granger_native_fielding_import_and_saved_report(tmp_path, monkeyp
     assert report["data"]["data"]["acceptable_price"] == 30
     inventory = payload(runner.invoke(app, ["--project-dir", str(project), "report", "list"]))
     assert inventory["data"]["valid"] is True
+
+
+def test_van_westendorp_fielding_exposes_product_context_and_currency(tmp_path, monkeypatch):
+    project = tmp_path / "price_meter"
+    payload(runner.invoke(app, ["--project-dir", str(project), "init", "--type", "van-westendorp", "--description", "Weekly pricing for two-person households"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "product", "describe", "weekly_box", "--description", "Three dinners serving two people", "--unit", "USD"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent-list", "create", "panel"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "agent", "add", "panel", "--id", "budget_parent", "--persona", "Budget-conscious parent", "--trait", "price_sensitivity=high"]))
+    monkeypatch.chdir(project)
+    built = payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--job-name", "pricing", "--agent-list", "panel"]))
+    assert built["data"]["manifest"]["handoff"]["inspect"]["argv"] == ["ep", "inspect", "jobs.ep"]
+    from edsl import Survey
+    survey = Survey.git.load(project / "survey.ep")
+    assert [question.question_name for question in survey.questions] == ["too_cheap", "bargain", "expensive", "too_expensive"]
+    for question in survey.questions:
+        assert "Product: weekly box" in question.question_text
+        assert "Description: Three dinners serving two people" in question.question_text
+        assert "Study context: Weekly pricing for two-person households" in question.question_text
+        assert "Enter a price in USD." in question.question_text
+    responses = tmp_path / "vw.csv"
+    responses.write_text("respondent_id,too_cheap,bargain,expensive,too_expensive\nr1,10,20,35,50\nr2,15,25,40,60\n")
+    payload(runner.invoke(app, ["--project-dir", str(project), "data", "import-vw", str(responses), "--name", "observed"]))
+    quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "observed"]))
+    assert quality["data"]["inversions"] == 0
+    assert quality["data"]["inversion_rate"] == 0

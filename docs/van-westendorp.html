@@ -1,19 +1,195 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Green | Van Westendorp tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head><body><main><p class="kicker">Green · worked pricing study</p><h1>Map acceptable prices with Van Westendorp.</h1><p class="lede">Ask the four canonical price questions, check respondent-level ordering, and calculate PMC, PME, OPP, and IPP.</p>
-<h2>1. Define and field</h2><pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> van-westendorp
-<span class="program">green</span> product describe weekly_box <span class="option">--description</span> <span class="string">"Weekly meal box"</span>
-<span class="program">green</span> agent-list create panel
-<span class="program">green</span> agent add panel <span class="option">--persona</span> <span class="string">"Meal-kit shopper"</span>
-<span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel
-<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre><details><summary>Show the four questions</summary><pre><code>too_cheap     quality becomes questionable
-bargain       a great buy for the money
-expensive     expensive but still considered
-too_expensive no longer considered</code></pre></details><p>The Survey stores numerical answers. Inspect it before an EDSL or Humanize run; execution may cost money and remains approval-gated.</p>
-<h2>2. Import and check</h2><pre class="command"><code><span class="program">green</span> data import-vw examples/van-westendorp/responses.csv <span class="option">--name</span> price_meter
-<span class="program">green</span> data quality price_meter</code></pre><details><summary>Show quality rule</summary><pre><code>too_cheap ≤ bargain ≤ expensive ≤ too_expensive
-inversions: 0 of 8 respondents</code></pre></details><p>Ordering inversions are preserved and warned about. They are diagnostic evidence, not silently repaired answers.</p>
-<h2>3. Interpret the intersections</h2><pre class="command"><code><span class="program">green</span> report van-westendorp price_meter
-<span class="program">green</span> report save <span class="option">--name</span> price_window <span class="option">--kind</span> van-westendorp <span class="option">--input</span> price_meter</code></pre><details><summary>Show the real example outcome</summary><pre><code>PMC  $20   point of marginal cheapness
-PME  $35   point of marginal expensiveness
-OPP  $20   optimal price point
-IPP  $28   indifference price point
-acceptable range  $20–$35</code></pre></details><p>These are empirical CDF intersections on observed thresholds. The reported gap shows how close each finite-sample intersection is.</p><footer>Green · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer></main><script src="assets/tutorial.js"></script></body></html>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A worked Green Van Westendorp price sensitivity tutorial with explicit product context, respondents, fielding, quality checks, and intersections."><title>Green | Van Westendorp tutorial</title><link rel="stylesheet" href="assets/tutorial.css"></head>
+<body><main>
+  <p class="kicker">Green · worked price-sensitivity study</p>
+  <h1>Map the acceptable price range for a meal box.</h1>
+  <p class="lede">This tutorial exposes every input behind the four Van Westendorp curves: what product respondents evaluate, who answers, the exact numerical questions, how malformed thresholds are handled, and how Green locates PMC, PME, OPP, and IPP.</p>
+  <p>Van Westendorp is a stated-perception method. It does not estimate a demand curve or prove a profit-maximizing price. Here it provides a price window to investigate for a weekly meal box.</p>
+
+  <h2>1. State the pricing decision</h2>
+  <pre class="command"><code><span class="program">green</span> init <span class="option">--type</span> van-westendorp \
+  <span class="option">--description</span> <span class="string">"Exploring the acceptable weekly price for a meal subscription serving two people"</span>
+<span class="program">green</span> next</code></pre>
+  <details><summary>Show the next action</summary><pre><code>{
+  "phase": "definition-empty",
+  "action": {
+    "command": "green product describe product --description 'Product being priced'"
+  }
+}</code></pre></details>
+  <p>The project description becomes visible study context in the generated Survey. It is not supplied later by an execution wrapper.</p>
+
+  <h2>2. Define the product respondents will price</h2>
+  <pre class="command"><code><span class="program">green</span> product describe weekly_box \
+  <span class="option">--description</span> <span class="string">"A box delivered weekly with ingredients and recipes for three dinners, serving two people"</span> \
+  <span class="option">--unit</span> USD
+<span class="program">green</span> product show
+<span class="program">green</span> validate</code></pre>
+  <details><summary>Show persisted product state</summary><pre><code>{
+  "product": {
+    "name": "weekly_box",
+    "description": "A box delivered weekly with ingredients and recipes for three dinners, serving two people",
+    "unit": "USD"
+  },
+  "study_context": "Exploring the acceptable weekly price for a meal subscription serving two people"
+}</code></pre></details>
+  <p>Green renders the stable ID as “weekly box,” includes the complete description and study context in every question, and tells respondents to enter prices in USD.</p>
+
+  <h2>3. Define respondents explicitly</h2>
+  <p>Green does not synthesize a population from the phrase “meal-kit shoppers.” Each model agent below is an intentional record with a persona and structured traits.</p>
+  <pre class="command"><code><span class="program">green</span> agent-list create panel
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> budget_parent \
+  <span class="option">--persona</span> <span class="string">"Budget-conscious parent comparing meal kits with grocery shopping"</span> \
+  <span class="option">--trait</span> <span class="string">household=family</span> <span class="option">--trait</span> <span class="string">price_sensitivity=high</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> busy_couple \
+  <span class="option">--persona</span> <span class="string">"Dual-income couple paying for weeknight convenience"</span> \
+  <span class="option">--trait</span> <span class="string">household=couple</span> <span class="option">--trait</span> <span class="string">price_sensitivity=medium</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> current_subscriber \
+  <span class="option">--persona</span> <span class="string">"Current meal-kit subscriber familiar with portions and delivery quality"</span> \
+  <span class="option">--trait</span> <span class="string">meal_kit_experience=current</span>
+
+<span class="program">green</span> agent add panel <span class="option">--id</span> former_subscriber \
+  <span class="option">--persona</span> <span class="string">"Former subscriber who cancelled because the service became too expensive"</span> \
+  <span class="option">--trait</span> <span class="string">meal_kit_experience=former</span> <span class="option">--trait</span> <span class="string">price_sensitivity=high</span>
+
+<span class="program">green</span> agent-list show panel</code></pre>
+  <details><summary>Show the resulting EDSL trait contract</summary><pre><code>Agent(
+  name="former_subscriber",
+  traits={
+    "persona": "Former subscriber who cancelled because the service became too expensive",
+    "meal_kit_experience": "former",
+    "price_sensitivity": "high",
+    "green_respondent_id": "former_subscriber"
+  }
+)</code></pre></details>
+  <p>Four agents demonstrate mechanics; they are not a defensible market sample. For human fielding, the Survey is administered to recruited respondents and these synthetic personas need not define the sample.</p>
+
+  <h2>4. Build the native fielding packages</h2>
+  <pre class="command"><code><span class="program">green</span> field build <span class="option">--job-name</span> pricing <span class="option">--agent-list</span> panel</code></pre>
+  <details><summary>Show exact public outputs</summary><pre><code>./survey.ep
+./agent_list.ep
+./jobs.ep
+./question-map.json
+./humanize-schema.json
+./manifest.json</code></pre></details>
+  <p>Public artifacts go to cwd by default. Use <code>--output-dir fielding/pricing</code> when you deliberately want another location. Green keeps an immutable provenance copy under <code>.green/generated/</code>, but subsequent <code>ep</code> commands use the public paths returned above.</p>
+
+  <h2>5. Inspect the actual agents and questions</h2>
+  <pre class="command"><code><span class="program">ep</span> inspect jobs.ep
+<span class="program">ep</span> inspect agent_list.ep
+<span class="program">ep</span> surveys questions survey.ep</code></pre>
+  <details open><summary>Show the fielded question text</summary><pre><code>too_cheap · numerical
+  Product: weekly box
+  Description: A box delivered weekly with ingredients and recipes
+               for three dinners, serving two people
+  Study context: Exploring the acceptable weekly price for a meal
+                 subscription serving two people
+
+  At what price would this product be so inexpensive that you would
+  question its quality?
+
+  Enter a price in USD.
+
+bargain · numerical
+  At what price would this product be a bargain—a great buy for the money?
+
+expensive · numerical
+  At what price would this product start to seem expensive,
+  but still be worth considering?
+
+too_expensive · numerical
+  At what price would this product be too expensive to consider?</code></pre></details>
+  <p>The four labels are stable analysis fields. Their wording, product context, response unit, agent traits, and absence of an embedded model are all reviewable before execution.</p>
+
+  <h2>6. Review fielding burden and choose administration</h2>
+  <pre class="command"><code><span class="program">ep</span> jobs cost jobs.ep <span class="option">--model</span> gpt-5.4-mini
+<span class="program">green</span> plan field <span class="option">--job-name</span> pricing</code></pre>
+  <details><summary>Show plan arithmetic</summary><pre><code>respondents          4
+questions each       4
+external model calls 16
+requires approval    true
+expected output      results.ep</code></pre></details>
+  <p>For an approved synthetic-agent run:</p>
+  <pre class="command"><code><span class="comment"># Only after explicit approval</span>
+<span class="program">ep</span> run jobs.ep <span class="option">--model</span> gpt-5.4-mini <span class="option">--output</span> results.ep</code></pre>
+  <p>For human respondents, use the reviewed Survey directly:</p>
+  <pre class="command"><code><span class="program">ep</span> humanize preview <span class="option">--survey</span> survey.ep
+<span class="program">ep</span> humanize create <span class="option">--survey</span> survey.ep \
+  <span class="option">--schema</span> humanize-schema.json <span class="option">--name</span> <span class="string">"Weekly meal-box price study"</span></code></pre>
+  <div class="note"><strong>Approval boundary.</strong> Inspection and cost estimation are read-only. Model execution and Humanize creation are external actions and should happen only after the package and plan are reviewed.</div>
+
+  <h2>7. Normalize returned EDSL or Humanize results</h2>
+  <pre class="command"><code><span class="program">green</span> data import-edsl results.ep \
+  <span class="option">--job-name</span> pricing <span class="option">--name</span> field_run_1
+<span class="program">green</span> data quality field_run_1</code></pre>
+  <details><summary>Show one normalized respondent</summary><pre><code>respondent_id,too_cheap,bargain,expensive,too_expensive
+budget_parent,12,20,38,55</code></pre></details>
+  <p><code>question-map.json</code> binds each EDSL answer to its canonical threshold field. Agent traits remain provenance; Green does not infer or overwrite a respondent’s thresholds.</p>
+
+  <h2>8. Run the same analysis on the checked-in fixture</h2>
+  <pre class="command"><code><span class="program">green</span> data import-vw examples/van-westendorp/responses.csv <span class="option">--name</span> price_meter
+<span class="program">green</span> data quality price_meter
+<span class="program">green</span> report van-westendorp price_meter</code></pre>
+  <details><summary>Show the input contract</summary><pre><code>respondent_id,too_cheap,bargain,expensive,too_expensive
+r1,12,20,38,55
+r2,15,24,40,60
+r3,10,18,35,50
+… 8 respondents total</code></pre></details>
+  <p>The fixture is observed-format data for reproducible analysis. Its respondent IDs are not claimed to be the illustrative agents above.</p>
+
+  <h2>9. Check threshold ordering before intersections</h2>
+  <pre><code>required respondent-level order:
+
+too_cheap ≤ bargain ≤ expensive ≤ too_expensive</code></pre>
+  <details><summary>Show the quality result</summary><pre><code>{
+  "valid": true,
+  "n_response_rows": 8,
+  "warnings": [],
+  "inversions": 0
+}</code></pre></details>
+  <p>An inversion is preserved and reported as a warning; Green does not silently sort a respondent’s answers. The report includes the inversion count and rate so the analyst can decide whether wording, respondent comprehension, or exclusion policy needs review.</p>
+
+  <h2>10. See how the four points are calculated</h2>
+  <p>Green evaluates empirical cumulative or reverse-cumulative proportions at every observed threshold and chooses the price with the smallest absolute gap between each named pair of curves.</p>
+  <details open><summary>Show curve pairs and meanings</summary><pre><code>PMC · point of marginal cheapness
+  reverse CDF(too_cheap) = CDF(expensive)
+
+PME · point of marginal expensiveness
+  reverse CDF(bargain) = CDF(too_expensive)
+
+OPP · optimal price point in Van Westendorp terminology
+  reverse CDF(too_cheap) = CDF(too_expensive)
+
+IPP · indifference price point
+  reverse CDF(bargain) = CDF(expensive)</code></pre></details>
+  <p>“Optimal” is the method’s conventional label for the OPP intersection. It is not an economic optimum and does not use costs, conversion, competitors, or willingness-to-pay demand.</p>
+
+  <h2>11. Interpret and preserve the result</h2>
+  <pre class="command"><code><span class="program">green</span> report save <span class="option">--name</span> price_window \
+  <span class="option">--kind</span> van-westendorp <span class="option">--input</span> price_meter
+<span class="program">green</span> report list
+<span class="program">green</span> validate <span class="option">--require-report</span> van-westendorp</code></pre>
+  <details><summary>Show the real example outcome</summary><pre><code>PMC  $20   point of marginal cheapness       gap 0.000
+PME  $35   point of marginal expensiveness   gap 0.000
+OPP  $20   conventional optimal price point  gap 0.000
+IPP  $28   indifference price point           gap 0.125
+
+acceptable range  $20–$35
+inversions          0 of 8</code></pre></details>
+  <p>The nonzero IPP gap is visible because finite samples need not contain an exact crossing. Green saves the underlying JSON, a readable report, an SVG plot, standalone HTML, and data provenance rather than presenting four unexplained point estimates.</p>
+
+  <h2>The explicit data flow</h2>
+  <pre><code>product describe ─┐
+agent add ────────┼─→ Green state ─→ survey.ep + agent_list.ep → jobs.ep
+project context ──┘                                      │
+                         reviewed model run or Humanize ──┘
+                                                         ↓
+                                                     results.ep
+                                                         ↓
+                         import → ordering quality → empirical curves
+                                → intersections → saved decision report</code></pre>
+  <p>If product wording, units, respondent assumptions, or question text are not visible in Green state and the inspected EDSL packages, they are not part of the study.</p>
+  <footer>Green · <a href="gabor-granger.html">Gabor-Granger</a> · <a href="index.html">Conjoint</a> · <a href="maxdiff.html">MaxDiff</a> · <a href="kano.html">Kano</a> · <a href="turf.html">TURF</a></footer>
+</main><script src="assets/tutorial.js"></script></body></html>
