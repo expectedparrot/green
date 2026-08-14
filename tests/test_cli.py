@@ -1423,6 +1423,16 @@ def test_van_westendorp_fielding_exposes_product_context_and_currency(tmp_path, 
     quality = payload(runner.invoke(app, ["--project-dir", str(project), "data", "quality", "observed"]))
     assert quality["data"]["inversions"] == 0
     assert quality["data"]["inversion_rate"] == 0
+    report = payload(runner.invoke(app, ["--project-dir", str(project), "report", "save", "--name", "price_window", "--kind", "van-westendorp", "--input", "observed"]))
+    curves = report["data"]["data"]["curves"]
+    assert len(curves) == 8
+    assert set(curves[0]) == {"price", "too_cheap", "bargain", "expensive", "too_expensive"}
+    plot = Path(report["artifacts"]["plot"]).read_text()
+    assert "Van Westendorp price sensitivity meter" in plot
+    assert "Too cheap" in plot
+    assert "Too expensive" in plot
+    assert "PMC $" in plot
+    assert "PME $" in plot
 
 
 def test_kano_requires_and_fields_explicit_product_and_feature_context(tmp_path, monkeypatch):

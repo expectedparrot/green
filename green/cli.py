@@ -3158,6 +3158,8 @@ def render_report_markdown(payload: dict) -> str:
 
 
 def render_report_svg(payload: dict) -> str:
+    if payload["kind"] == "van-westendorp" and payload.get("curves"):
+        return render_van_westendorp_svg(payload)
     if payload["kind"] == "maxdiff":
         rows = [{"label": row.get("item_label") or row["level"], "value": float(row["estimate"]), "se": float(row.get("standard_error") or 0)} for row in payload.get("ranking", [])]
         title = "MaxDiff utilities with 95% confidence intervals"
@@ -3198,6 +3200,51 @@ def render_report_svg(payload: dict) -> str:
         lo, hi, point = xpos(row["value"] - 1.96 * row["se"]), xpos(row["value"] + 1.96 * row["se"]), xpos(row["value"])
         pieces.extend([f'<text x="{left - 14}" y="{y + 5}" text-anchor="end" font-size="13">{html.escape(row["label"])}</text>', f'<line class="ci" x1="{lo:.1f}" y1="{y}" x2="{hi:.1f}" y2="{y}"/>', f'<circle class="point" cx="{point:.1f}" cy="{y}" r="5"/>'])
     pieces.extend([f'<line class="axis" x1="{left}" y1="{height - 35}" x2="{width - right}" y2="{height - 35}"/>', f'<text x="{left}" y="{height - 14}" font-size="11">{low:.2f}</text>', f'<text x="{width - right}" y="{height - 14}" text-anchor="end" font-size="11">{high:.2f}</text>', '</svg>'])
+    return "\n".join(pieces) + "\n"
+
+
+def render_van_westendorp_svg(payload: dict) -> str:
+    curves = payload["curves"]
+    width, height, left, right, top, bottom = 900, 520, 76, 30, 72, 66
+    prices = [float(row["price"]) for row in curves]
+    low, high = min(prices), max(prices)
+    x = lambda price: left + (float(price) - low) * (width - left - right) / (high - low or 1)
+    y = lambda share: top + (1 - float(share)) * (height - top - bottom)
+    series = [
+        ("too_cheap", "Too cheap", "#2f6f9f"),
+        ("bargain", "Bargain", "#36794e"),
+        ("expensive", "Expensive", "#b66b13"),
+        ("too_expensive", "Too expensive", "#9b3d49"),
+    ]
+    pieces = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">',
+        '<title id="title">Van Westendorp price sensitivity curves</title>',
+        '<desc id="desc">Four empirical price-perception curves with marginal cheapness and marginal expensiveness marking the acceptable range.</desc>',
+        '<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#1b211d}.axis{stroke:#758078}.grid{stroke:#dbe5de}.range{fill:#edf6f0}.marker{stroke:#667168;stroke-dasharray:5 4}.label{font-size:12px}</style>',
+        '<rect width="100%" height="100%" fill="white"/>',
+        '<text x="24" y="32" font-size="20" font-weight="700">Van Westendorp price sensitivity meter</text>',
+    ]
+    points = payload.get("points", {})
+    pmc = float(points.get("PMC", {}).get("price", low))
+    pme = float(points.get("PME", {}).get("price", high))
+    pieces.append(f'<rect class="range" x="{x(pmc):.1f}" y="{top}" width="{max(0, x(pme) - x(pmc)):.1f}" height="{height - top - bottom}"/>')
+    for tick in (0, 0.25, 0.5, 0.75, 1):
+        pieces.extend([f'<line class="grid" x1="{left}" y1="{y(tick):.1f}" x2="{width-right}" y2="{y(tick):.1f}"/>', f'<text x="{left-12}" y="{y(tick)+4:.1f}" text-anchor="end" font-size="11">{tick:.0%}</text>'])
+    pieces.extend([f'<line class="axis" x1="{left}" y1="{top}" x2="{left}" y2="{height-bottom}"/>', f'<line class="axis" x1="{left}" y1="{height-bottom}" x2="{width-right}" y2="{height-bottom}"/>'])
+    for price in sorted({low, pmc, pme, high}):
+        pieces.append(f'<text x="{x(price):.1f}" y="{height-bottom+22}" text-anchor="middle" font-size="11">${price:g}</text>')
+    for key, label, color in series:
+        path = " ".join(("M" if index == 0 else "L") + f" {x(row['price']):.1f} {y(row[key]):.1f}" for index, row in enumerate(curves))
+        pieces.append(f'<path d="{path}" fill="none" stroke="{color}" stroke-width="3" stroke-linejoin="round"/>')
+    for key, anchor in (("PMC", "end"), ("PME", "start")):
+        price = float(points.get(key, {}).get("price", low))
+        offset = -6 if anchor == "end" else 6
+        pieces.extend([f'<line class="marker" x1="{x(price):.1f}" y1="{top}" x2="{x(price):.1f}" y2="{height-bottom}"/>', f'<text x="{x(price)+offset:.1f}" y="{top+16}" text-anchor="{anchor}" font-size="11" font-weight="700">{key} ${price:g}</text>'])
+    legend_x = left
+    for index, (_, label, color) in enumerate(series):
+        lx = legend_x + index * 190
+        pieces.extend([f'<line x1="{lx}" y1="{height-20}" x2="{lx+25}" y2="{height-20}" stroke="{color}" stroke-width="3"/>', f'<text class="label" x="{lx+32}" y="{height-16}">{label}</text>'])
+    pieces.append('</svg>')
     return "\n".join(pieces) + "\n"
 
 

@@ -171,6 +171,10 @@ IPP · indifference price point
   <span class="option">--kind</span> van-westendorp <span class="option">--input</span> price_meter
 <span class="program">green</span> report list
 <span class="program">green</span> validate <span class="option">--require-report</span> van-westendorp</code></pre>
+  <figure>
+    <img src="assets/van-westendorp-curves.svg" alt="Four Van Westendorp empirical price curves. Too cheap and bargain slope downward; expensive and too expensive slope upward. A shaded band from 20 to 35 dollars marks the acceptable range between PMC and PME.">
+    <figcaption>The actual <code>plot.svg</code> generated from the checked-in eight-respondent fixture. The shaded $20–$35 band runs from PMC to PME; the four lines retain the empirical steps used to locate all intersections.</figcaption>
+  </figure>
   <details><summary>Show the real example outcome</summary><pre><code>PMC  $20   point of marginal cheapness       gap 0.000
 PME  $35   point of marginal expensiveness   gap 0.000
 OPP  $20   conventional optimal price point  gap 0.000
@@ -178,7 +182,7 @@ IPP  $28   indifference price point           gap 0.125
 
 acceptable range  $20–$35
 inversions          0 of 8</code></pre></details>
-  <p>The nonzero IPP gap is visible because finite samples need not contain an exact crossing. Green saves the underlying JSON, a readable report, an SVG plot, standalone HTML, and data provenance rather than presenting four unexplained point estimates.</p>
+  <p>The visual is the primary decision-facing representation; the collapsible values preserve exact intersections and gaps for audit. The nonzero IPP gap matters because finite samples need not contain an exact crossing. Green also saves the underlying JSON, a readable report, standalone HTML, and data provenance.</p>
 
   <h2>The explicit data flow</h2>
   <pre><code>product describe ─┐

@@ -58,8 +58,18 @@ def analyze_van_westendorp(rows: list[dict]) -> dict:
         "OPP": _intersection(grid, lambda p: survival("too_cheap", p), lambda p: cdf("too_expensive", p)),
         "IPP": _intersection(grid, lambda p: survival("bargain", p), lambda p: cdf("expensive", p)),
     }
+    curves = [
+        {
+            "price": price,
+            "too_cheap": survival("too_cheap", price),
+            "bargain": survival("bargain", price),
+            "expensive": cdf("expensive", price),
+            "too_expensive": cdf("too_expensive", price),
+        }
+        for price in grid
+    ]
     inversions = sum(not (float(r["too_cheap"]) <= float(r["bargain"]) <= float(r["expensive"]) <= float(r["too_expensive"])) for r in rows)
-    return {"kind": "van-westendorp", "n_respondents": n, "points": points, "acceptable_range": {"low": points["PMC"]["price"], "high": points["PME"]["price"]}, "inversions": inversions, "inversion_rate": inversions / n if n else None}
+    return {"kind": "van-westendorp", "n_respondents": n, "curves": curves, "points": points, "acceptable_range": {"low": points["PMC"]["price"], "high": points["PME"]["price"]}, "inversions": inversions, "inversion_rate": inversions / n if n else None}
 
 
 def analyze_kano(rows: list[dict]) -> dict:
