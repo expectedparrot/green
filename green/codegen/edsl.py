@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import inspect
 import textwrap
 from pathlib import Path
 from typing import Any
+
+from .presentation import conjoint_presentation
 
 
 def _py(value: Any) -> str:
@@ -176,8 +179,14 @@ def option_label(alternative: dict) -> str:
     return "; ".join(parts) or f"Alternative {{alternative['alternative_id']}}"
 
 
+{inspect.getsource(conjoint_presentation)}
+
+def task_presentation(task: dict):
+    return conjoint_presentation(task["alternatives"], DESIGN_PAYLOAD["dimensions"], DESIGN_PAYLOAD.get("dimension_meta") or {{}})
+
+
 def build_option_maps(task: dict) -> tuple[list[str], dict[str, int]]:
-    labels = [option_label(alt) for alt in task["alternatives"]]
+    labels, _ = task_presentation(task)
     label_to_alt = {{label: int(alt["alternative_id"]) for label, alt in zip(labels, task["alternatives"])}}
     return labels, label_to_alt
 
@@ -210,7 +219,7 @@ def build_survey():
         questions.append(
             QuestionMultipleChoice(
                 question_name=question_name,
-                question_text=question_text,
+                question_text=question_text + "\\n\\n" + task_presentation(task)[1] + "\\n\\nWhich option would you choose?",
                 question_options=labels,
             )
         )
@@ -226,7 +235,7 @@ def human_task_text(task: dict) -> str:
 
     Version: {{task['version']}}
     Task: {{task['task_id']}}
-    """).strip()
+    """).strip() + "\\n\\n" + task_presentation(task)[1] + "\\n\\nWhich option would you choose?"
 
 
 def build_human_scenarios():

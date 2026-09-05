@@ -1219,7 +1219,10 @@ def test_field_build_formats_usd_with_dollar_sign(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "field", "build", "--design", "m", "--job-name", "m", "--output-dir", str(project / "green_jobs/m")]))
     mapping = json.loads((project / "green_jobs/m/question-map.json").read_text())
     labels = [option["label"] for task in mapping.values() for option in task["options"]]
-    assert any("$3.00" in label for label in labels)
+    assert set(labels) == {"A", "B"}
+    from edsl import Survey
+    survey = Survey.git.load(project / "green_jobs/m/survey.ep")
+    assert any("$3.00" in question.question_text for question in survey.questions)
 
 
 def test_plan_field_returns_runtime_range(tmp_path):

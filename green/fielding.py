@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .codegen.edsl import DEFAULT_STUDY_DESCRIPTION, build_design_payload_for_codegen
+from .codegen.presentation import conjoint_presentation
 
 
 class FieldingError(RuntimeError):
@@ -185,17 +186,15 @@ def build_edsl_artifacts(
         payload = build_design_payload_for_codegen(design_payload, dimension_meta=dimension_meta)
         for task in payload["tasks"]:
             question_name = f"choice_v{task['version']}_t{task['task_id']}"
-            options = [
-                _option_label(alternative, payload["dimensions"], dimension_meta)
-                for alternative in task["alternatives"]
-            ]
+            options, table = conjoint_presentation(task["alternatives"], payload["dimensions"], dimension_meta)
             questions.append(
                 QuestionMultipleChoice(
                     question_name=question_name,
                     question_text=(
                         f"You are participating in a conjoint study about {description}.\n\n"
                         "Consider all attributes shown, including price where present, and select "
-                        "the alternative you would be most likely to choose in a real decision."
+                        "the alternative you would be most likely to choose in a real decision.\n\n"
+                        f"{table}\n\nWhich option would you choose?"
                     ),
                     question_options=options,
                 )
