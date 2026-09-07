@@ -4,25 +4,28 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "green"
-version = "0.1.0"
+version = "0.2.0"
 description = "JSON-first CLI for conjoint and preference-measurement studies"
 requires-python = ">=3.11"
 dependencies = [
-  "numpy",
+  "numpy>=1.24",
+  "pyarrow>=14",
   "rich",
   "scipy",
-  "typer",
+  "typer>=0.27,<1",
   "pyyaml>=6.0"
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
-fielding = ["edsl>=1.0.8"]
+dev = ["pytest", "build"]
+fielding = ["edsl @ git+https://github.com/expectedparrot/edsl.git@6d06f85ebc4190ee59e08ad6e13d1aee012f7c0d"]
 
 [project.scripts]
 green = "green.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["green", "green.*"]
+exclude = ["tests*", "build*"]
 
 [tool.setuptools.package-data]
 green = ["docs_content/*.md", "codegen/templates/*"]

@@ -6,8 +6,7 @@ Start a generic conjoint project with small, inspectable commands.
 green init --type generic-conjoint
 green dimension add brand --type categorical
 green level add brand Dell HP Lenovo
-green dimension add price --type categorical --ordered
-green level add price 799 999 1199
+green dimension add price --type continuous --range 799:1199 --role price --unit USD --grid-count 3
 green validate
 green design generate --name main --method bayesian-d-optimal --tasks-per-respondent 12 --alternatives 3 --versions 1 --seed 42
 green field build --design main --job-name main

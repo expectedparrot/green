@@ -4,6 +4,7 @@ import re
 from importlib import resources
 
 DOCS: dict[str, dict] = {
+    "study-spec": {"title": "Study Specifications", "summary": "Validate and import complete YAML/JSON studies.", "file": "study-spec.md"},
     "overview": {"title": "Overview", "summary": "What green does and does not do.", "file": "overview.md"},
     "getting-started": {"title": "Getting Started", "summary": "First generic conjoint workflow.", "file": "getting-started.md"},
     "workflow": {"title": "Workflow", "summary": "Phases, approval gates, and next commands.", "file": "workflow.md"},

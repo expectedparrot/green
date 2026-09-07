@@ -339,13 +339,17 @@ def choice_feature_dataset(design_payload: dict, responses_payload: dict, intera
         })
         interaction_terms.extend({"dimension": term_dim, "level": level, "interaction": True, "components": dims} for level in levels)
     terms = main_terms + interaction_terms
+    has_none = any(row.get("is_none") for row in design_payload.get("rows", []))
+    if has_none:
+        terms.append({"dimension": "__none__", "level": "none", "interaction": False})
+    term_counts = {term["dimension"]: sum(t["dimension"] == term["dimension"] for t in terms) for term in terms}
 
     task_rows: dict[tuple[str, int, int], list[dict]] = defaultdict(list)
     for response in responses_payload.get("responses", []):
         key = (int(response["version"]), int(response["task_id"]), int(response["alternative_id"]))
         profile = lookup.get(key)
-        if not profile or profile.get("is_none"):
-            continue
+        if not profile:
+            raise ValueError("Response references an alternative outside the design.")
         task_key = (str(response["respondent_id"]), int(response["version"]), int(response["task_id"]))
         task_rows[task_key].append({"response": response, "profile": profile})
 
@@ -353,17 +357,26 @@ def choice_feature_dataset(design_payload: dict, responses_payload: dict, intera
     y_tasks = []
     respondent_ids = []
     for rows in task_rows.values():
-        if not any(row["response"].get("choice") for row in rows):
-            continue
+        if sum(row["response"].get("choice") is True for row in rows) != 1:
+            raise ValueError("Each fitted task must have exactly one choice.")
         x = np.zeros((len(rows), len(terms)), dtype=float)
         for row_index, row in enumerate(rows):
             profile = row["profile"]
             for col_index, term in enumerate(terms):
+                if term["dimension"] == "__none__":
+                    x[row_index, col_index] = float(bool(profile.get("is_none")))
+                    continue
+                if profile.get("is_none"):
+                    continue
                 if term["interaction"]:
                     value = "|".join(str(profile.get(dim)) for dim in term["components"])
                 else:
                     value = str(profile.get(term["dimension"]))
                 x[row_index, col_index] = 1.0 if value == term["level"] else 0.0
+                # Sum-to-zero coding makes the outside-option intercept
+                # relative to the average real profile, including interactions.
+                if has_none:
+                    x[row_index, col_index] -= 1.0 / term_counts[term["dimension"]]
         chosen_index = next(index for index, row in enumerate(rows) if row["response"].get("choice"))
         x_tasks.append(x)
         y_tasks.append(chosen_index)
@@ -426,6 +439,9 @@ def coefficients_from_beta(terms: list[dict], beta: np.ndarray, include_none_sta
     coefficients = []
     importance = []
     for dim, rows in raw_by_dim.items():
+        if dim == "__none__":
+            coefficients.append({"term": "__none__:none", "dimension": dim, "level": "none", "estimate": rows[0]["estimate"], "outside_option": True})
+            continue
         mean_estimate = sum(row["estimate"] for row in rows) / len(rows)
         centered = []
         for row in rows:
@@ -456,16 +472,7 @@ def fit_mnl(design_payload: dict, responses_payload: dict, interactions: dict | 
     y_tasks = dataset["y_tasks"]
 
     if not x_tasks or not terms:
-        return {
-            "method": "mnl-mle",
-            "n_response_rows": dataset["n_response_rows"],
-            "n_tasks": len(x_tasks),
-            "dimensions": dimensions,
-            "coefficients": [],
-            "importance": [],
-            "log_likelihood": 0.0,
-            "converged": True,
-        }
+        raise ValueError("No estimable choice tasks remain.")
 
     result = optimize_choice_model(x_tasks, y_tasks, len(terms), ridge=ridge)
     coefficients, importance = coefficients_from_beta(terms, result.x)
@@ -497,18 +504,7 @@ def fit_hb(
     y_tasks = dataset["y_tasks"]
     respondent_ids = dataset["respondent_ids"]
     if not x_tasks or not terms:
-        return {
-            "method": "hb-map",
-            "n_response_rows": dataset["n_response_rows"],
-            "n_tasks": len(x_tasks),
-            "n_respondents": 0,
-            "dimensions": dataset["dimensions"],
-            "coefficients": [],
-            "respondent_coefficients": [],
-            "importance": [],
-            "converged": True,
-            "log_likelihood": 0.0,
-        }
+        raise ValueError("No estimable choice tasks remain.")
 
     pooled_result = optimize_choice_model(x_tasks, y_tasks, len(terms), ridge=1e-6)
     respondent_tasks: dict[str, tuple[list[np.ndarray], list[int]]] = defaultdict(lambda: ([], []))
@@ -554,7 +550,7 @@ def fit_hb(
         "posterior_sd_mean": float(np.mean(posterior_sd)) if posterior_sd else 0.0,
         "seed": seed,
         "iterations": iterations,
-        "posterior_draws_recorded": int(min(iterations, 100)),
+        "posterior_draws_recorded": 0,
         "draw_checksum": float(rng.normal(0, 1)),
     }
 
@@ -584,21 +580,7 @@ def fit_latent_class(
     if n_classes < 1:
         raise ValueError("classes must be positive")
     if not x_tasks or not terms:
-        return {
-            "method": "latent-class-mnl",
-            "n_classes": n_classes,
-            "selected_by": selected_by,
-            "n_response_rows": dataset["n_response_rows"],
-            "n_tasks": len(x_tasks),
-            "n_respondents": 0,
-            "dimensions": dataset["dimensions"],
-            "coefficients": [],
-            "class_coefficients": [],
-            "class_membership": [],
-            "importance": [],
-            "log_likelihood": 0.0,
-            "converged": True,
-        }
+        raise ValueError("No estimable choice tasks remain.")
 
     rng = np.random.default_rng(seed)
     pooled = optimize_choice_model(x_tasks, y_tasks, len(terms), ridge=ridge).x
@@ -851,6 +833,9 @@ def simulate_market(coefficients_payload: dict, market: dict, rule: str = "share
         for dim_chain in resolver["interaction_entries"]:
             utility += _resolve_interaction(resolver, dim_chain, values)
         rows.append({"product": product, "values": values, "utility": utility})
+    outside = next((row for row in coefficients_payload.get("coefficients", []) if row.get("dimension") == "__none__"), None)
+    if outside and market.get("include_none", True):
+        rows.append({"product": "__none__", "values": {}, "utility": float(outside["estimate"]), "outside_option": True})
     if not rows:
         return {"market": market.get("name"), "rule": rule, "products": []}
 
@@ -862,7 +847,8 @@ def simulate_market(coefficients_payload: dict, market: dict, rule: str = "share
         n_draws = draws or 5
         if n_draws < 1:
             raise ValueError("draws must be positive")
-        exp_values = [math.exp(row["utility"]) for row in rows]
+        maximum = max(row["utility"] for row in rows)
+        exp_values = [math.exp(row["utility"] - maximum) for row in rows]
         denom = sum(exp_values) or 1.0
         probabilities = [exp_value / denom for exp_value in exp_values]
         rng = np.random.default_rng(seed)
@@ -884,7 +870,8 @@ def simulate_market(coefficients_payload: dict, market: dict, rule: str = "share
             "products": sorted(rows, key=lambda row: row["share"], reverse=True),
         }
     else:
-        exp_values = [math.exp(row["utility"]) for row in rows]
+        maximum = max(row["utility"] for row in rows)
+        exp_values = [math.exp(row["utility"] - maximum) for row in rows]
         denom = sum(exp_values) or 1.0
         for row, exp_value in zip(rows, exp_values):
             row["share"] = exp_value / denom

@@ -9,7 +9,7 @@
 experiments, including MaxDiff best/worst studies. The agent and user define attributes (e.g. brand, price,
 RAM) and their levels together; `green` builds a choice-task design,
 builds native EDSL fielding packages, imports Results back,
-fits MNL / hierarchical Bayes / latent-class models, and produces
+fits MNL / empirical-Bayes MAP / latent-class models, and produces
 part-worths, willingness-to-pay, market-share simulations, and
 sensitivity / grid optimization. Project state lives under `.green/`
 as an event log; CLI output is JSON envelopes by default. MaxDiff supports
@@ -53,11 +53,11 @@ show how.
 ```text
 Set up Green and help me run an auditable conjoint study in this repository.
 
-Install the current Green and EDSL main branches as a managed uv tool. If uv
+Install Green main with its tested EDSL revision as a managed uv tool. If uv
 is not installed, first run `python -m pip install --upgrade uv`:
 
 uv tool install --upgrade --force \
-  --with-executables-from "edsl @ git+https://github.com/expectedparrot/edsl.git@main" \
+  --with-executables-from edsl \
   "green[fielding] @ git+https://github.com/expectedparrot/green.git@main"
 
 Verify that both command-line tools resolve from uv's managed tool directory:
@@ -101,6 +101,27 @@ saved decision-ready reports. Never use `--force` without my explicit approval.
 Command defaults can be inspected with `green defaults show` and explained with
 `green defaults explain design.method`. A global `--config green.yaml` accepts
 nested command defaults; explicit command-line flags always take precedence.
+
+For reproducible installations, use the wheel attached to a tested GitHub
+release, then run `green doctor` to inspect the executable, package location,
+dependency versions, and available capabilities. The bootstrap above tracks
+Green's development branch and can change between installations. The fielding
+extra pins EDSL to a tested commit to avoid incompatible CLI dependencies. See
+[release and migration notes](CHANGELOG.md).
+
+If the study is already specified, import a YAML or JSON definition in one step:
+
+```bash
+green study validate study.yaml
+green --project-dir laptop-study study import study.yaml --dry-run
+green --project-dir laptop-study study import study.yaml
+green --project-dir laptop-study next
+```
+
+`green study example` returns an editable specification inside `data.specification`.
+Import requires a new project directory and records the validated definition
+and source hash. It does not generate jobs or execute models. The
+[specification guide](docs/study-spec.md) documents all six supported study types.
 
 ## When to use this
 <!-- id: green/when-to-use -->
@@ -452,7 +473,7 @@ green --project-dir ~/laptop-study init --type generic-conjoint
 green --project-dir ~/laptop-study dimension add brand --type categorical
 green --project-dir ~/laptop-study level add brand Dell Apple HP
 green --project-dir ~/laptop-study dimension add price --type continuous \
-  --range 800:2500 --unit USD --grid-count 3
+  --range 800:2500 --role price --unit USD --grid-count 3
 green --project-dir ~/laptop-study constraint add price --monotone decreasing
 green --project-dir ~/laptop-study dimension add battery --type continuous \
   --range 4:14 --unit hours --grid-count 3

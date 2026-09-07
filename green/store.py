@@ -56,7 +56,7 @@ def file_hash(path: Path) -> str:
 
 
 def validate_name(name: str, kind: str = "name") -> str:
-    if not name or any(ch in name for ch in "/\\"):
+    if not isinstance(name, str) or not name.strip() or name in {".", ".."} or any(ch in name for ch in "/\\"):
         raise InvalidInput(f"Invalid {kind}: {name}", {kind: name}, "Use a simple name without path separators.")
     return name
 
@@ -202,6 +202,9 @@ class Store:
 
     def append_event(self, command: str, event_type: str, payload: dict) -> dict:
         with self.locked():
+            if event_type == "model.estimated":
+                state = self.state()
+                payload = {**payload, "definition": {key: state[key] for key in ("dimensions", "interactions", "constraints", "reference_levels", "option_none")}}
             seq, parent_hash = self.head()
             next_seq = seq + 1
             event = {
@@ -278,6 +281,12 @@ class Store:
         if typ == "dimension.added":
             name = payload["name"]
             state["dimensions"][name] = {**payload, "levels": []}
+        elif typ == "dimension.role.set":
+            state["dimensions"][payload["name"]].update(role=payload["role"], unit=payload.get("unit"))
+        elif typ == "analysis.verified":
+            state["verification"] = payload
+        elif typ == "study.defined":
+            state.update(payload["definition"])
         elif typ == "product.described":
             state["product"] = payload
         elif typ == "price-point.added":

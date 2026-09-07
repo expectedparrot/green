@@ -279,7 +279,7 @@ def test_market_sensitivity_for_categorical_and_continuous_values(tmp_path):
     payload(runner.invoke(app, ["--project-dir", str(project), "init"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "brand", "--type", "categorical"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "level", "add", "brand", "Dell", "HP"]))
-    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "3"]))
+    payload(runner.invoke(app, ["--project-dir", str(project), "dimension", "add", "price", "--type", "continuous", "--range", "1000:2000", "--grid-count", "3", "--role", "price", "--unit", "USD"]))
     payload(runner.invoke(app, ["--project-dir", str(project), "design", "generate", "--name", "main", "--method", "full-factorial", "--tasks-per-respondent", "12", "--alternatives", "3", "--versions", "1", "--seed", "42"]))
     design_payload = read_table_payload(project / ".green" / "designs" / "main" / "design.parquet")
     grouped = {}
@@ -645,6 +645,8 @@ def test_continuous_dimensions_generate_candidate_grid(tmp_path):
                 "1000:2000",
                 "--unit",
                 "USD",
+                "--role",
+                "price",
                 "--utility",
                 "linear",
                 "--grid-count",

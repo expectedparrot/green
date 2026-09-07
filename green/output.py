@@ -9,6 +9,7 @@ from typing import Any
 import typer
 
 from .errors import GreenError
+from .cli_errors import invocation_argv
 
 
 ENVELOPE_SCHEMA_VERSION = "1.0"
@@ -33,7 +34,7 @@ def make_payload(
     return {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "command": command,
-        "argv": sys.argv[1:],
+        "argv": invocation_argv.get() if invocation_argv.get() is not None else sys.argv[1:],
         "status": status,
         "project_root": str(project_root) if project_root else None,
         "data": data or {},

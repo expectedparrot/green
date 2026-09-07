@@ -61,7 +61,7 @@ Implemented:
 
 4. Replace milestone JSON artifacts with real table artifacts.
    - Done: introduce `schemas.py` for stable table read/write helpers.
-   - Done: write real Parquet when `pyarrow` is available.
+   - Done: require PyArrow and write real Parquet for every new table artifact.
    - Done: add required metadata: `green_schema_version`, `green_artifact_kind`, `green_project_id`, `green_created_at`.
    - Done: preserve current JSON milestone compatibility for existing demos.
    - Done: enforce stable column order explicitly per artifact schema.
@@ -110,7 +110,7 @@ Implemented:
     - Document methodological citations for defaults.
 
 11. Package structure cleanup.
-    - Split `green/cli.py` into command modules once behavior stabilizes.
+    - Done: split `green/cli.py` into ten command modules and shared services.
     - Consider extracting event replay/hash-chain code from `store.py` into `events.py`.
     - Keep package data declarations for docs/templates in `pyproject.toml`.
     - Done: add `README.md` with the agent-first quickstart.
@@ -130,7 +130,7 @@ pytest -q
 
 ## Known Caveats
 
-- Real Parquet is written when `pyarrow` is installed; JSON milestone compatibility remains for old artifacts and environments without `pyarrow`.
+- New tables require PyArrow; legacy JSON artifacts remain readable.
 - `estimate hb` is currently an empirical-Bayes MAP estimator rather than full MCMC HB.
 - Segment reports are read-only and not yet supported by `report save`.
 - Generated EDSL jobs are working, but overwrite/replace semantics are still minimal.

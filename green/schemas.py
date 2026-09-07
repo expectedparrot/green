@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .store import write_json
+from .errors import InvalidInput
+from .store import utc_now
 
 try:
     import pyarrow as pa
@@ -55,8 +56,7 @@ def write_table_payload(path: Path, rows: list[dict[str, Any]], *, artifact_kind
     schema_name = schema or row_key_for(path)[1]
     normalized_rows, columns = normalize_rows(schema_name, rows)
     if pa is None or pq is None:
-        write_json(path, {"schema": f"{schema_name}-json-milestone", "columns": columns, row_key: normalized_rows})
-        return
+        raise InvalidInput("PyArrow is required to write Parquet artifacts.", {}, "Reinstall Green with its declared dependencies. Legacy JSON artifacts remain readable.")
     path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.Table.from_pylist(normalized_rows, schema=pa.schema([(column, pa.string()) for column in columns])) if not normalized_rows else pa.Table.from_pylist(normalized_rows)
     if columns:
@@ -66,7 +66,7 @@ def write_table_payload(path: Path, rows: list[dict[str, Any]], *, artifact_kind
         b"green_schema_version": b"3",
         b"green_artifact_kind": artifact_kind.encode("utf-8"),
         b"green_project_id": str(project.get("id", "")).encode("utf-8"),
-        b"green_created_at": str(project.get("created_at", "")).encode("utf-8"),
+        b"green_created_at": utc_now().encode("utf-8"),
         b"green_payload_schema": schema_name.encode("utf-8"),
         b"green_row_key": row_key.encode("utf-8"),
         b"green_columns": json.dumps(columns, separators=(",", ":")).encode("utf-8"),

@@ -1,0 +1,10 @@
+include AGENTS.md CHANGELOG.md
+recursive-include examples *.csv *.json *.md
+recursive-include docs *.html *.md *.css *.js *.svg *.png
+recursive-include scripts *.py
+prune green_jobs
+prune .green
+prune build
+prune dist
+global-exclude *.py[cod]
+global-exclude __pycache__

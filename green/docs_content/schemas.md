@@ -17,7 +17,10 @@ The hash is SHA-256 over canonical JSON with the `hash` field omitted.
 
 ## Table Artifacts
 
-New design, response, coefficient, and agent-trait artifacts are written as Parquet when `pyarrow` is available. Readers remain backward-compatible with the earlier JSON milestone files.
+New design, response, coefficient, and agent-trait artifacts are always written
+as real Parquet. PyArrow is a required dependency; missing it produces a
+structured error before writing. Readers remain backward-compatible with the
+earlier JSON milestone files, including files with a `.parquet` suffix.
 
 Required Parquet metadata:
 
