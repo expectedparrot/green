@@ -1,0 +1,57 @@
+\chapter{Start with a decision, not a robot}
+\section{The decision}
+Suppose a fictional company is considering a monthly housekeeping robot subscription. It needs to decide which chores to support, how much household preparation to require, whether remote operators are acceptable, and what prices to investigate. It does not yet know whether willingness to delegate depends more on convenience, reliability, or privacy.
+
+A useful research question is: \emph{Among eligible households, how do stated choices change when chore coverage, completion reliability, required effort, remote assistance, storage requirements, and monthly cost change?} A poor replacement is ``Would you like a robot?'' Conjoint analysis asks people to choose among explicitly described bundles, exposing trade-offs rather than collecting independent wish lists.
+
+Define the target population before recruitment: for example, adults who share responsibility for household purchasing, in homes compatible with the stated single-floor service. Renters, households with children, and people who already pay cleaners may face different trade-offs. Those are hypotheses for sampling and analysis, not truths supplied by the synthetic example. Screen for compatibility without quietly selecting only technology enthusiasts.
+
+\section{What is available, emerging, or hypothetical?}
+The evidence snapshot below was checked on 7 September 2026 and is US-oriented. Vendor demonstrations establish that a task has been shown under some conditions, not a population-level success rate. Preorders and delivery targets are not evidence of broad shipment.
+
+\begin{longtable}{p{.19\textwidth}p{.31\textwidth}p{.40\textwidth}}
+\toprule Evidence tier & Example & What it supports \\\midrule\endhead
+Retail specialized device & Roborock Saros Z70 & A floor-cleaning robot with an arm for a limited set of small objects, including a stated 300 g lifting limit. It is not a general housekeeper.\cite{roborock} \\
+Independent product test & Vacuum Wars Z70 review & The reviewers encountered inconsistent arm performance in their tests. Do not turn that test experience into a universal household reliability estimate.\cite{vacuumwars} \\
+Consumer preorder / delivery target & 1X NEO & The order page lists \$499/month or \$20,000 ownership, a refundable reservation deposit, and a 2026 US delivery target. Basic autonomy and remote Expert assistance must be distinguished from full independence.\cite{neoorder,neo} \\
+Planned home beta & Sunday Memo & A wheeled household robot with kitchen and laundry demonstrations; a late-2026 beta is a plan, not general retail availability.\cite{sunday} \\
+Research demonstration & Figure Helix 02 & A vendor-reported autonomous dishwasher load/unload sequence. A successful sequence does not establish unattended performance across ordinary homes.\cite{figure} \\
+Exhibition / ecosystem demonstration & LG CLOiD & Household-task and connected-appliance demonstrations illustrate an intended direction, not a validated subscription offer.\cite{lg} \\
+\bottomrule
+\end{longtable}
+
+These tiers keep the study grounded while leaving room for a prospective question. Floor cleaning alone is too narrow for the running example, while unrestricted cooking or childcare would import safety and credibility problems we are not equipped to study. We focus on handling small household objects, dishes, and limited laundry tasks. A future edition should refresh this evidence rather than silently treating a dated roadmap as current availability.
+
+\section{A common concept statement}
+Tell every respondent what all offers have in common. In this study, assume one floor, compatible appliances, electricity, Wi-Fi, charging space, maintenance coverage, an emergency stop, room exclusion controls, and identical cancellation terms. An adult can intervene in exceptional failures. All prices are monthly subscriptions, not installment payments toward ownership. No offer includes cooking, sharp-tool handling, childcare, or personal care.
+
+The opt-out is ``keep my current housekeeping arrangements.'' It is not ``never want a robot,'' and it is not automatically the same alternative for a household that hires a cleaner and one that does its own cleaning. Record relevant baseline arrangements in a real study. Do not promise that the outside-option intercept can fully correct an ambiguous status quo.
+
+\chapter{Turn the concept into attributes}
+\section{The six-attribute study}
+We will build these six attributes explicitly in Green below. First decide what each level means: those descriptions are part of the measurement instrument, not decorative metadata.
+
+\begin{longtable}{p{.22\textwidth}p{.68\textwidth}}
+\toprule Attribute & Levels and interpretation \\\midrule\endhead
+Supported chores & Tidying small objects into designated baskets; tidying plus clearing tables and loading/unloading a compatible dishwasher; those tasks plus loading a washer and folding dry towels. The last level does not promise a complete unattended laundry cycle. \\
+Completion reliability & 80 or 95 out of 100 supported chore attempts completed without rescue. Failed attempts stop safely. These are hypothetical service-performance levels, not measured vendor statistics. \\
+Weekly preparation & 10 or 30 minutes of scheduled household setup and maintenance, excluding exceptional rescue time. \\
+Remote assistance & No remote human operator; or a trained operator can see the immediate work area and control the robot only during an explicitly approved session. \\
+Home setup & Existing storage locations; or designated, marked storage bins. \\
+Monthly price & \$199, \$499, or \$799. A continuous price dimension with these candidate values and separately estimated part-worths. \\
+\bottomrule
+\end{longtable}
+
+The central price is anchored to a published subscription offer; the other prices deliberately bracket it. That does not validate the cost of our fictional configurations. Reliability and preparation levels are study assumptions needing pilot testing. An offer's reliability is its overall stated performance under its assistance policy; allowing remote help must not silently add a second reliability benefit beyond that number.
+
+\section{Make the language testable}
+Before fielding, ask prospective respondents to explain each attribute in their own words. Can they distinguish scheduled preparation from rescuing a stopped robot? Do they read ``remote assistance'' as constant surveillance? Do they assume ``laundry'' includes sorting and putting away clothing despite the narrower wording? Revise the instrument when those interpretations differ.
+
+Bundled chores sacrifice task-level detail to keep the exercise readable. A coefficient for the expanded bundle cannot separately value washer loading and towel folding. A follow-up study could unbundle tasks or use MaxDiff to prioritize them; it answers a different question and needs its own design.
+
+Other plausible attributes---robot appearance, noise, data retention, warranty, docking space---are held fixed or omitted. Omitted features can matter. Do not interpret their absence as evidence of indifference. Six attributes are a teaching choice, not a universal cognitive-load recommendation.
+
+\section{Feasibility and prohibitions}
+We allow every combination in this prospective study. In a real launch decision, engineering may rule some out. Apply only defensible prohibitions and reassess identifiability: forbidding every inexpensive reliable robot can make price inseparable from reliability. If a future configuration is merely uncertain, explain the hypothetical premise instead of claiming it is already feasible.
+
+\input{02-setup.tex}

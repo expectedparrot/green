@@ -1,0 +1,161 @@
+\chapter{Can we trust this study?}
+\label{chap:validation}
+\section{Three different checks}
+A model can converge on badly assembled data. It can fit those data well but predict new households poorly. It can predict reasonably well yet recommend a price that changes after a modest modeling decision. These are different failure modes, so this chapter separates structural data checks, held-out prediction, and decision sensitivity.
+
+The executable exercise stays synthetic and uses a separate \code{validation/study} project. It never edits the original responses, uses generator segment labels to fit a model, or calls an external service. Green supplies import, quality, estimation and simulation commands. The manual's Python helper supplies explicit EP-file variants, a household split, and held-out scoring; these are not new general-purpose Green CLI commands.
+
+\section{Make the errors inspectable}
+From the manual output directory, initialize the validation study:
+\begin{lstlisting}
+green init validation/study --type generic-conjoint
+cd validation/study
+\end{lstlisting}
+Repeat the printed study-definition commands from \code{green project describe} through \code{green validate}, omitting their initialization and directory change. Do not add the interaction from the separate interaction study. Generate the original main-effects design and fielding package:
+\begin{lstlisting}
+green design generate --name main \
+  --method bayesian-d-optimal --tasks-per-respondent 12 \
+  --alternatives 3 --versions 2 --seed 20260907
+green field build --design main --job-name main \
+  --output-dir robot-jobs
+python - <<'PY'
+from green.manual_validation import prepare_validation_inputs
+prepare_validation_inputs('../..', '..')
+PY
+\end{lstlisting}
+The helper reads the original \code{synthetic-results.ep} and assignment ledger. Before importing into the separate project it checks that the decoded design tables and question maps are identical. Project-specific Parquet metadata may give the two design files different hashes; the helper records both and creates new, correctly bound assignment ledgers only after checking equivalence. It refuses to reuse an existing input-generation plan.
+
+Here is exactly what the saved copies contain:
+\begin{itemize}
+\item \code{complete.ep}: unchanged answers, providing the known-clean reference.
+\item \code{missing.ep}: the final assigned answer removed for a seeded 10\% of households, rounded down. Their expected assignments are retained.
+\item \code{duplicate.ep}: one complete submission appended a second time under the same respondent identifier.
+\item \code{screened.ep}: the missing-answer copy with a separately seeded 10\% of households removed under an invented timing rule.
+\item \code{train.ep} and \code{test.ep}: disjoint household subsets of the complete responses, with their own assignment ledgers. No answers are changed.
+\end{itemize}
+Each copy is a native EP Results file, not a hand-written response table. \code{modifications.json} records every injected deletion, the duplicated identifier, the timing sidecar, and the screening exclusions. \code{plan.json} records the seed, household split, source hashes and design-equivalence checks. It is written before the helper loads answers; the generator's answer-key file is never consulted.
+
+\subsection{Missing is not none}
+First fit the unchanged copy as a reference for the data-handling comparisons:
+\begin{lstlisting}
+green data import-edsl ../complete.ep --design main --job-name main \
+  --assignments ../complete-assignments.json --name complete
+green data quality complete
+green estimate mnl --data complete --name complete_mnl
+\end{lstlisting}
+This full-panel fit is not a held-out predictor. Now inspect the missing-answer copy:
+\begin{lstlisting}
+green data import-edsl ../missing.ep --design main --job-name main \
+  --assignments ../missing-assignments.json --name missing
+green data quality missing
+# Expected to fail; inspect the quality error before continuing.
+green estimate mnl --data missing --name missing_fail
+green estimate mnl --data missing --name missing_mnl \
+  --missing-choice-policy drop-task
+green estimate diagnose missing_mnl
+\end{lstlisting}
+An unanswered assigned question becomes a task with no selected alternative, not a selection of none. Default estimation rejects it. The explicit policy removes the entire invalid task, preserving each remaining choice set. It records counts and reasons in the model's coverage diagnostics; it does not rewrite the imported responses. Run the intentional failure as an individual teaching command, not inside a shell script that exits on the first error.
+
+This is a policy decision, not a cure for missing-data bias. Here the missing households are selected independently of their choices, but the last task is always the one removed. Real omissions may depend on task difficulty, fatigue or the alternatives offered. Explain the mechanism you consider plausible, seek recoverable source answers, and assess whether exclusions change the decision.
+
+\subsection{A duplicate is a structural problem}
+\begin{lstlisting}
+green data import-edsl ../duplicate.ep --design main --job-name main \
+  --assignments ../duplicate-assignments.json --name duplicate
+green data quality duplicate
+# Also expected to fail: drop-task cannot override duplicates.
+green estimate mnl --data duplicate --name duplicate_fail \
+  --missing-choice-policy drop-task
+\end{lstlisting}
+Green detects repeated alternative rows within a respondent-task choice set. A duplicated native submission creates these repeated rows after import. \code{drop-task} is not a blanket override: duplicate rows and incomplete alternative sets are structural errors requiring investigation. A duplicate under a different identifier may evade this check; matching identities, consented linkage and source-system audit remain separate responsibilities.
+
+Because we authored this duplicate, we know that the original file is the clean reference. In a real study, determine whether the records reflect an accidental reimport, an identifier collision, or legitimate repeated measurement before choosing a correction. Preserve raw files and document a corrected import under a new name. Never select whichever duplicate answer improves the result.
+
+\subsection{Fast completion is a flag, not a verdict}
+The timing sidecar deliberately assigns 20 seconds of total completion time to selected households and 360 seconds to the rest. The sensitivity rule removes totals below 60 seconds. These are fabricated values for a 12-task exercise, not measured EP timings, a recommended universal threshold, or evidence of inattentiveness. Green's quality check warns about missing response-time fields but does not implement this speed screen.
+
+The helper applies the declared rule to entire households and supplies a separate screened assignment ledger:
+\begin{lstlisting}
+green data import-edsl ../screened.ep --design main --job-name main \
+  --assignments ../screened-assignments.json --name screened
+green data quality screened
+green estimate mnl --data screened --name screened_mnl \
+  --missing-choice-policy drop-task
+\end{lstlisting}
+The screen is intentionally contestable. Compare retaining these households with excluding them; do not treat a cleaner-looking model as justification. Fast readers, accessibility tools, prior familiarity, interrupted sessions and instrumentation errors can complicate timing. In real fieldwork, define flags before viewing substantive outcomes and use multiple sources of evidence. Removing people can change the target population as well as precision.
+
+\section{Hold out households before fitting their predictors}
+The executed split uses seed 20260909, assigning 25\% of household identifiers to test and the rest to training. All 12 choices from a household stay together. The default panel therefore yields 90 training and 30 test households, with 360 held-out choices. Both sets use the same design versions: this tests prediction for new households facing familiar profiles, not extrapolation to new attribute levels.
+\begin{lstlisting}
+green data import-edsl ../test.ep --design main --job-name main \
+  --assignments ../test-assignments.json --name test
+green data quality test
+green data import-edsl ../train.ep --design main --job-name main \
+  --assignments ../train-assignments.json --name train
+green data quality train
+green estimate mnl --data train --name train_mnl
+green estimate latent-class --data train --name train_lc1 \
+  --classes 2 --iterations 500 --seed 20260909
+green estimate latent-class --data train --name train_lc2 \
+  --classes 2 --iterations 500 --seed 20260910
+green estimate diagnose train_mnl
+green estimate diagnose train_lc1
+green estimate diagnose train_lc2
+\end{lstlisting}
+Choose the highest-training-likelihood converged class-model start, if one exists, before scoring test answers. Retain an unconverged result as provisional if neither converges. Two classes are a prespecified teaching comparison, not a count selected on test performance. The complete-panel and quality-sensitivity fits elsewhere in this chapter may use all households, but they are \emph{never} used as held-out predictors.
+
+\subsection{New households versus another task from a known household}
+For a new household, the class model predicts with training-estimated population weights:
+\begin{equation}
+P(y_t=j)=\sum_g\widehat\pi_g P_j(\widehat\beta_g;C_t).
+\end{equation}
+Do not use that household's held-out answers to infer class membership and then score the same answers. That would leak the outcome into its prediction. The scorer uses class-specific probabilities and averages them; it does not apply logit to an average coefficient vector.
+
+Predicting another task from an already observed household is a different experiment. Split that person's tasks into training tasks $A_r$ and held-out tasks $H_r$. For a class model, use only $A_r$ to update membership:
+\begin{equation}
+w_{rg}(A_r)=
+\frac{\widehat\pi_g\prod_{t\in A_r}P_{y_{rt}}(\widehat\beta_g;C_t)}
+{\sum_h\widehat\pi_h\prod_{t\in A_r}P_{y_{rt}}(\widehat\beta_h;C_t)},
+\end{equation}
+then mix predictions for $H_r$ with these weights. For HB, infer household preferences from training choices only; a new-household prediction instead requires an appropriate population predictive distribution. This chapter explains those alternatives but executes only the whole-household split. It does not reuse the earlier full-panel HB coefficients to predict supposedly unseen people.
+
+\section{Score probabilities, not just winners}
+For $N$ held-out tasks, log loss is
+\begin{equation}
+L=-\frac{1}{N}\sum_t\log\widehat P_{t,y_t}.
+\end{equation}
+It penalizes confident mistakes strongly. With four alternatives, uniform prediction has loss $\log 4\simeq1.386$. A model that correctly picks a winner slightly more often can still have worse log loss if its other predictions are overconfident.
+
+These are marginal task predictions with no updating from any held-out answer, not the class model's joint likelihood for a household's complete answer sequence. We keep that scoring target fixed across models.
+
+The multiclass Brier score used here is
+\begin{equation}
+B=\frac{1}{N}\sum_t\sum_{j\in C_t}
+\left(\widehat P_{tj}-\mathbf{1}\{y_t=j\}\right)^2.
+\end{equation}
+It is summed, not averaged, across alternatives; the four-option uniform benchmark is .75. Lower values are better for both scores. Accuracy is reported alongside them, with fractional credit for tied maxima so that a uniform prediction receives 25\% expected accuracy.
+
+The calibration graphic groups the probability of the most likely alternative into fixed bins of width .2. It compares mean predicted probability with the observed frequency of choosing that alternative. Empty bins are omitted. \code{validation/results.json} retains bin counts and each task's full prediction vector, so an apparently good line cannot hide a tiny bin.
+
+To score the saved training fits, choose the class start using training diagnostics, then call the manual helper. The listing assumes \code{train_lc1} was selected; replace that name with \code{train_lc2} if its training fit was preferred:
+\begin{lstlisting}
+python - <<'PY'
+from green.manual_validation import score_validation_models
+scores = score_validation_models('.', ['train_mnl', 'train_lc1'])
+for name, score in scores.items():
+    print(name, score['log_loss'], score['brier'], score['accuracy'])
+PY
+\end{lstlisting}
+The helper loads bound model artifacts, the design, test responses and the split ledger. It checks that each model was fitted only to the recorded training data, that household identifiers are disjoint, and that test choice sets are complete. It writes \code{../holdout-scores.json}, including every task's probabilities. This is Python post-processing, not an undocumented \code{green predict} command. Training is imported last because the state-aware guide tracks the most recent dataset; never fit the test set merely to complete a suggested workflow. No score interval or significance test is computed: this is one small fixed split, and tasks within households are dependent. A suitable uncertainty analysis would resample households, not alternative rows.
+
+\section{Ask whether the decision survives reasonable alternatives}
+The final comparison returns to the Private robot and holds both rivals and all nonprice attributes fixed. For each model it evaluates the same seven prices from \$199 to \$799 and computes price times preference share. A representative command is:
+\begin{lstlisting}
+green market sensitivity missing_mnl --market housekeepers \
+  --vary Private.monthly_price --range 199:799:100
+\end{lstlisting}
+Construct \code{housekeepers} in this separate project with the explicit Basic, Private and Complete configurations from the simulation chapter. The build does so without modifying the original market. Compare three data-handling fits (complete, drop missing tasks, additionally screen timing), then compare MNL and the selected class fit on the \emph{same training households}. This separates data handling from a model change instead of changing both at once.
+
+The chart subtracts each candidate's revenue index from that model's best index. A shallow trough says that neighboring prices are nearly tied, even if the numerical winner changes. This is neither profit nor actual revenue; it ignores market size, costs and adoption calibration. It is also not full product optimization: chores, reliability and privacy stay fixed. Point stability across a few assumptions does not replace the bootstrap uncertainty exercise or sensitivity to different missingness mechanisms.
+
+Finally, the manual had already explored this synthetic dataset before adding the chapter. The new training fits honor their saved split, but the book is a retrospective teaching exercise, not an untouched external validation. In a real study, reserve the test sample before exploratory work, freeze evaluation rules, and obtain fresh validation after repeated model tuning. Good survey-choice prediction alone does not establish real purchases, representative demand, or engineering feasibility.

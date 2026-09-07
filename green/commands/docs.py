@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..cli_core import (
     DOCS,
     METHOD_DEFAULTS,
@@ -89,3 +91,69 @@ def docs_search(ctx: typer.Context, query: str) -> None:
         {"query": query, "matches": search_docs(query)},
         human=opts.human,
     )
+
+
+@docs_app.command("manual")
+def docs_manual(
+    ctx: typer.Context,
+    output_dir: Path = typer.Option(
+        ...,
+        "--output-dir",
+        help="New directory for the manual and isolated teaching study.",
+    ),
+    pdf: bool = typer.Option(
+        False, "--pdf", help="Compile with an installed pdflatex; no shell escape."
+    ),
+    sources_only: bool = typer.Option(
+        False,
+        "--sources-only",
+        help="Export packaged sources without running the example.",
+    ),
+    respondents: int = typer.Option(
+        120, "--respondents", min=24, help="Number of fictional respondents."
+    ),
+    with_hb: bool = typer.Option(
+        False,
+        "--with-hb",
+        help="Add full HB, two-class fits, and 200-respondent-bootstrap inference exercises (slower).",
+    ),
+) -> None:
+    """Build the executable robot-housekeeper conjoint manual, entirely offline."""
+    opts = ctx_opts(ctx)
+    try:
+        from ..manual import build_manual
+
+        result = build_manual(
+            output_dir,
+            pdf=pdf,
+            sources_only=sources_only,
+            respondents=respondents,
+            with_hb=with_hb,
+        )
+        warnings = [
+            {
+                "code": "SYNTHETIC_TEACHING_EXAMPLE",
+                "message": "All example responses are synthetic; no EP calls or real-demand estimates.",
+            }
+        ]
+        if result["hb_converged"] is False:
+            warnings.append(
+                {
+                    "code": "MCMC_NOT_CONVERGED",
+                    "message": "The optional HB run failed convergence checks. Its summaries are provisional and its reports have not been certified.",
+                }
+            )
+        finish(
+            "green docs manual",
+            None,
+            result,
+            artifacts={
+                key: result[key]
+                for key in ("directory", "manifest", "pdf")
+                if result[key]
+            },
+            warnings=warnings,
+            human=opts.human,
+        )
+    except Exception as exc:
+        fail("green docs manual", None, exc, opts.human)

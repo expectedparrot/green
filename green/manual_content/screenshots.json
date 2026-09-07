@@ -1,0 +1,281 @@
+{
+  "schema": "green-manual-screenshots-v1",
+  "synthetic_study": true,
+  "kind": "Runway static preview; not a hosted Humanize survey",
+  "question": "choice_v1_t1",
+  "runway_version": "0.1.0",
+  "runway_source": {
+    "url": "https://github.com/expectedparrot/runway.git",
+    "vcs_info": {
+      "vcs": "git",
+      "commit_id": "9fcba0bc91e424d8e52e1170c0e6bb50fb4cbbbf",
+      "requested_revision": "9fcba0bc91e424d8e52e1170c0e6bb50fb4cbbbf"
+    }
+  },
+  "playwright_version": "1.62.0",
+  "browser_version": "152.0.7977.77",
+  "browser_channel": "chrome",
+  "survey_hashes": {
+    "survey.ep": "sha256:4e1e6e86d8dd73dc69cd442b1ae59d4d60b727a6b27999defe8154218571d415"
+  },
+  "humanize_schema_hash": "sha256:f2414957b9a98eee8e8142ba7f13e405da660f4537d2455566bbd63a3e0798d4",
+  "html_hash": "sha256:6863019d34a9e0b14b9da359669485beda243ed7ddcc8fc88641f0d7052e6905",
+  "check": {
+    "surveys": [
+      {
+        "survey": "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/study/robot-jobs/survey.ep",
+        "items": 24,
+        "pages": 24,
+        "questions": [
+          {
+            "position": 1,
+            "name": "choice_v1_t1",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 2,
+            "name": "choice_v1_t2",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 3,
+            "name": "choice_v1_t3",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 4,
+            "name": "choice_v1_t4",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 5,
+            "name": "choice_v1_t5",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 6,
+            "name": "choice_v1_t6",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 7,
+            "name": "choice_v1_t7",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 8,
+            "name": "choice_v1_t8",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 9,
+            "name": "choice_v1_t9",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 10,
+            "name": "choice_v1_t10",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 11,
+            "name": "choice_v1_t11",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 12,
+            "name": "choice_v1_t12",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 13,
+            "name": "choice_v2_t1",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 14,
+            "name": "choice_v2_t2",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 15,
+            "name": "choice_v2_t3",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 16,
+            "name": "choice_v2_t4",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 17,
+            "name": "choice_v2_t5",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 18,
+            "name": "choice_v2_t6",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 19,
+            "name": "choice_v2_t7",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 20,
+            "name": "choice_v2_t8",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 21,
+            "name": "choice_v2_t9",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 22,
+            "name": "choice_v2_t10",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 23,
+            "name": "choice_v2_t11",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          },
+          {
+            "position": 24,
+            "name": "choice_v2_t12",
+            "type": "multiple_choice",
+            "status": "drawn",
+            "explanation": "previews with its real control"
+          }
+        ],
+        "summary": {
+          "drawn": 24,
+          "automatic": 0,
+          "note": 0,
+          "warning": 0
+        },
+        "notes": []
+      }
+    ]
+  },
+  "commands": [
+    [
+      "/Users/johnhorton/tools/ep/green/.venv/bin/python",
+      "-m",
+      "runway",
+      "check",
+      "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/study/robot-jobs/survey.ep",
+      "--schema",
+      "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/study/robot-jobs/humanize-schema.json",
+      "--json"
+    ],
+    [
+      "/Users/johnhorton/tools/ep/green/.venv/bin/python",
+      "-m",
+      "runway",
+      "render",
+      "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/study/robot-jobs/survey.ep",
+      "--schema",
+      "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/study/robot-jobs/humanize-schema.json",
+      "-o",
+      "/Users/johnhorton/tools/ep/green/build/robot-manual-explicit-setup/survey-preview"
+    ]
+  ],
+  "screenshots": [
+    {
+      "file": "survey-desktop.png",
+      "sha256": "sha256:3763c56324746abea087e2e787d54ebd448f9e4cac9763dab4781e32f067211a",
+      "viewport": {
+        "width": 1440,
+        "height": 800
+      },
+      "device_scale_factor": 2,
+      "question": "choice_v1_t1",
+      "scroll": "attribute table",
+      "blocked_requests": [
+        "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&display=swap"
+      ],
+      "table_bounds": {
+        "x": 276,
+        "y": 114,
+        "width": 888,
+        "height": 434
+      },
+      "visible_panel_text": "0%\n\nYou are participating in a conjoint study about FICTIONAL ROBOT HOUSEKEEPER SUBSCRIPTION. Teaching study only: performance and prices are hypothetical, not manufacturer claims. Assume a single-floor home with compatible appliances, electricity, Wi-Fi, a charging space, and an adult available for exceptional failures. All offers include maintenance, an emergency stop, room exclusion controls, and the same cancellation terms. No cooking, sharp-tool handling, childcare, or personal care. Each option is a monthly subscription, not an installment purchase. Reliability means the share of supported chore attempts completed without rescue; failed attempts stop safely. Household preparation is scheduled weekly setup/maintenance time, excluding exceptional rescue. Remote help means a trained operator may see the immediate work area and control the robot only during a session explicitly approved by the household; it does not permit unrestricted access. Choose none to keep current housekeeping arrangements. No real people or language models supplied the bundled example's responses..\n\n\n\n\nConsider all attributes shown, including price where present, and select the alternative you would be most likely to choose in a real decision.\n\n\n\nAttribute\tA\tB\tC\nSupported chores\tPut small loose items into designated baskets\tTidying and dishes plus load washer and fold dry towels\tPut small loose items into designated baskets\nRequired home setup\tRequires designated, marked storage bins\tWorks with existing storage locations\tWorks with existing storage locations\nMonthly subscription\t$499.00\t$199.00\t$799.00\nScheduled household preparation per week\t30 minutes per week\t30 minutes per week\t10 minutes per week\nChores completed without rescue\t80 out of 100 supported chore attempts\t95 out of 100 supported chore attempts\t80 out of 100 supported chore attempts\nRemote human assistance\tRemote operator only for explicitly approved sessions\tNo remote human operator\tNo remote human operator\n\nWhich option would you choose?\n\nA\nB\nC\nNone of these\nNext\n\nPowered by Expected Parrot \ud83e\udd9c\n\nOpen-source survey infrastructure for research with humans and AI\n\nexpectedparrot.com"
+    },
+    {
+      "file": "survey-mobile.png",
+      "sha256": "sha256:d893a8b30f199a6d46d456acd379edfe81b20a15c0b2f0c325924728ff543f05",
+      "viewport": {
+        "width": 430,
+        "height": 932
+      },
+      "device_scale_factor": 2,
+      "question": "choice_v1_t1",
+      "scroll": "attribute table",
+      "blocked_requests": [
+        "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&display=swap"
+      ],
+      "table_bounds": {
+        "x": 25,
+        "y": 114,
+        "width": 404.9375,
+        "height": 882
+      },
+      "visible_panel_text": "0%\n\nYou are participating in a conjoint study about FICTIONAL ROBOT HOUSEKEEPER SUBSCRIPTION. Teaching study only: performance and prices are hypothetical, not manufacturer claims. Assume a single-floor home with compatible appliances, electricity, Wi-Fi, a charging space, and an adult available for exceptional failures. All offers include maintenance, an emergency stop, room exclusion controls, and the same cancellation terms. No cooking, sharp-tool handling, childcare, or personal care. Each option is a monthly subscription, not an installment purchase. Reliability means the share of supported chore attempts completed without rescue; failed attempts stop safely. Household preparation is scheduled weekly setup/maintenance time, excluding exceptional rescue. Remote help means a trained operator may see the immediate work area and control the robot only during a session explicitly approved by the household; it does not permit unrestricted access. Choose none to keep current housekeeping arrangements. No real people or language models supplied the bundled example's responses..\n\n\n\n\nConsider all attributes shown, including price where present, and select the alternative you would be most likely to choose in a real decision.\n\n\n\nAttribute\tA\tB\tC\nSupported chores\tPut small loose items into designated baskets\tTidying and dishes plus load washer and fold dry towels\tPut small loose items into designated baskets\nRequired home setup\tRequires designated, marked storage bins\tWorks with existing storage locations\tWorks with existing storage locations\nMonthly subscription\t$499.00\t$199.00\t$799.00\nScheduled household preparation per week\t30 minutes per week\t30 minutes per week\t10 minutes per week\nChores completed without rescue\t80 out of 100 supported chore attempts\t95 out of 100 supported chore attempts\t80 out of 100 supported chore attempts\nRemote human assistance\tRemote operator only for explicitly approved sessions\tNo remote human operator\tNo remote human operator\n\nWhich option would you choose?\n\nA\nB\nC\nNone of these\nNext\n\nPowered by Expected Parrot \ud83e\udd9c\n\nOpen-source survey infrastructure for research with humans and AI\n\nexpectedparrot.com"
+    }
+  ],
+  "network": "All browser network requests blocked; Google Fonts uses local fallback metrics.",
+  "limitations": [
+    "No response submission, validation, recruitment or skip/version-assignment test.",
+    "The toolbar browses all authored tasks; this is not a deployed respondent flow."
+  ]
+}

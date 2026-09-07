@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
+from scipy.special import softmax
 
 
 def fit_maxdiff_mnl(design_payload: dict, responses_payload: dict) -> dict[str, Any]:
@@ -456,7 +457,7 @@ def optimize_choice_model(
 
     def objective(beta: np.ndarray) -> tuple[float, np.ndarray]:
         diff = beta - prior_mean
-        nll = 0.5 * ridge * float(np.dot(diff, diff))
+        losses = [0.5 * ridge * float(np.dot(diff, diff))]
         grad = ridge * diff
         for weight, x, chosen_index in zip(task_weights, x_tasks, y_tasks):
             if weight <= 0:
@@ -465,11 +466,54 @@ def optimize_choice_model(
             utilities -= np.max(utilities)
             exp_u = np.exp(utilities)
             probs = exp_u / np.sum(exp_u)
-            nll -= float(weight) * math.log(float(probs[chosen_index]) + 1e-15)
+            losses.append(float(weight) * (math.log(float(np.sum(exp_u))) - float(utilities[chosen_index])))
             grad += float(weight) * (x.T @ probs - x[chosen_index])
-        return nll, grad
+        return math.fsum(losses), grad
 
-    return minimize(lambda beta: objective(beta), np.array(prior_mean, dtype=float), jac=True, method="BFGS")
+    result = minimize(lambda beta: objective(beta), np.array(prior_mean, dtype=float), jac=True, method="BFGS")
+    if result.success or not np.isfinite(result.x).all():
+        return result
+
+    # Retry the identical objective/sample using its analytic curvature. BFGS
+    # can lose line-search precision just above its absolute gradient tolerance.
+    # Never drop/resample a bootstrap replicate or relax that tolerance.
+    def hessian(beta):
+        value = ridge * np.eye(n_terms)
+        for weight, x in zip(task_weights, x_tasks):
+            if weight <= 0:
+                continue
+            probs = softmax(x @ beta)
+            mean = probs @ x
+            value += float(weight) * (x.T @ (probs[:, None] * x) - np.outer(mean, mean))
+        return value
+
+    retry = minimize(objective, result.x, jac=True, hess=hessian,
+                     method="trust-exact", options={"gtol": 1e-5, "maxiter": 200})
+    retry.success = bool(retry.success and np.isfinite(retry.x).all()
+                         and np.max(np.abs(retry.jac)) <= 1e-5)
+    retry.message = f"BFGS: {result.message}; trust-exact retry: {retry.message}"
+    if not retry.success and np.max(np.abs(retry.jac)) < 1e-3:
+        # Close to a stationary point, loss changes can be below floating-point
+        # resolution. An analytic Newton step can still satisfy the *original*
+        # gradient criterion. Require gradient reduction and no resolved loss rise.
+        for _ in range(3):
+            try:
+                step = np.linalg.solve(hessian(retry.x), retry.jac)
+            except np.linalg.LinAlgError:
+                break
+            candidate = retry.x - step
+            value, gradient = objective(candidate)
+            tolerance = 64 * np.finfo(float).eps * max(1., abs(retry.fun))
+            if (not np.isfinite(candidate).all() or not np.isfinite(value)
+                    or value > retry.fun + tolerance
+                    or np.max(np.abs(gradient)) >= np.max(np.abs(retry.jac))):
+                break
+            retry.x, retry.fun, retry.jac = candidate, value, gradient
+            if np.max(np.abs(gradient)) <= 1e-5:
+                retry.success = True
+                retry.message += "; analytic Newton polish met original gradient tolerance."
+                break
+    return retry
 
 
 def task_log_likelihood(x: np.ndarray, chosen_index: int, beta: np.ndarray) -> float:

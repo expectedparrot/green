@@ -16,6 +16,14 @@ with zipfile.ZipFile(wheels[0]) as archive:
     )
     assert "green/commands/study.py" in names
     assert "green/docs_content/overview.md" in names
+    assert "green/manual.py" in names
+    assert "green/manual_content/manual.tex" in names
+    assert "green/manual_content/02-setup.tex" in names
+    assert "green/manual_content/housekeeper.json" in names
+    assert "green/manual_content/references.tex" in names
+    assert "green/manual_content/survey-desktop.png" in names
+    assert "green/manual_content/survey-mobile.png" in names
+    assert "green/manual_content/screenshots.json" in names
 with tarfile.open(sources[0]) as archive:
     names = [name.split("/", 1)[-1] for name in archive.getnames()]
     assert not any(
@@ -23,4 +31,9 @@ with tarfile.open(sources[0]) as archive:
     )
     assert "examples/gabor-granger/responses.csv" in names
     assert "scripts/smoke_installed.py" in names
+    assert "scripts/capture_manual_preview.py" in names
+    assert "green/manual_content/survey-desktop.png" in names
+    assert "green/manual_content/manual.tex" in names
+    assert "green/manual_content/02-setup.tex" in names
+    assert "green/manual_content/housekeeper.json" in names
 print("Distribution contents verified.")

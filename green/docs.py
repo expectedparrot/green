@@ -4,6 +4,7 @@ import re
 from importlib import resources
 
 DOCS: dict[str, dict] = {
+    "manual": {"title": "Executable Conjoint Manual", "summary": "Build the LaTeX robot-housekeeper textbook and reproducible offline example.", "file": "manual.md"},
     "statistical-methods": {"title": "Statistical Methods", "summary": "Full HB, MAP, respondent simulation, RFC and joint uncertainty propagation.", "file": "statistical-methods.md"},
     "study-spec": {"title": "Study Specifications", "summary": "Validate and import complete YAML/JSON studies.", "file": "study-spec.md"},
     "overview": {"title": "Overview", "summary": "What green does and does not do.", "file": "overview.md"},

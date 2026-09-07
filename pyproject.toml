@@ -28,7 +28,7 @@ include = ["green", "green.*"]
 exclude = ["tests*", "build*"]
 
 [tool.setuptools.package-data]
-green = ["docs_content/*.md", "codegen/templates/*"]
+green = ["docs_content/*.md", "codegen/templates/*", "manual_content/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

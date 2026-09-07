@@ -1,0 +1,37 @@
+\chapter{From an analysis to a defensible decision}
+\section{What the fictional company can learn}
+The worked example demonstrates a reproducible workflow and how a known preference generator is filtered through different estimators and simulation rules. It does not tell the company to manufacture Basic, Private, or Complete. Those offers were constructed to illustrate trade-offs; no real customers evaluated them.
+
+A real decision report should answer the original question in plain language, identify the population and competitive scenario, show the uncertainty relevant to the decision, and explain what would change the recommendation. Include the instrument, recruitment process, exclusions, design and model diagnostics, and assumptions about future performance. Put versioned machine-readable artifacts behind every table.
+
+\section{Validation before persuasion}
+Check predictions on held-out tasks and, where available, on behavior outside the survey. Compare pooled, heterogeneous, and simple baseline predictions on the same validation data. Consider whether a model that improves in-sample likelihood also improves the decision quantity. Evaluate calibration as well as ranking: correctly ordering offers does not establish their purchase probabilities.
+
+For a new-household prediction exercise, keep entire households out of fitting and define how their preferences will be predicted from the population model. For predicting another task from an already observed household, holding out only some tasks answers a different question. State which target matters before splitting the data.
+
+Use a small human pilot to test the most consequential assumptions: whether people accept the hypothetical performance levels, whether they understand approved remote assistance, and whether they can make the trade-offs without excessive fatigue. Cost and engineering analysis may eliminate an attractive but impossible offer. That is useful learning, not a failure of conjoint analysis.
+
+\section{A completion checklist}
+\begin{enumerate}
+\item Define the decision, target population, status quo, and dated evidence base.
+\item Review the concept statement and operational meaning of every attribute with prospective respondents.
+\item Validate the specification; inspect design identification and pilot the actual displayed tasks.
+\item Review the fielding plan, privacy arrangements, recruitment, and cost before external publication or execution.
+\item Preserve raw responses and design bindings; document structural validation and discretionary exclusions.
+\item Fit models and inspect convergence, heterogeneity, price shape, and predictive performance.
+\item Specify the simulation rule, competitive set, weights, outside alternative, and randomization settings.
+\item Propagate joint uncertainty; distinguish finite-panel inference from population and scenario uncertainty.
+\item Save and verify reports; explain limitations and decision sensitivity in the main narrative.
+\item Archive the reproducible project, instrument, analysis assumptions, and verified reports.
+\end{enumerate}
+
+\section{What to improve in the next edition}
+This first working edition prioritizes a complete offline path and honest distinctions between demonstrated functionality and methodological advice. The validation chapter now executes quality failures, explicit exclusions, new-household holdout scoring and decision sensitivity. Further editions can add a reviewed human pilot, repeated or nested validation, richer sample-size simulations, multiattribute product optimization, and detailed interpretation of a well-diagnosed HB run. Any human or LLM data must be a separately labeled dataset, never silently substituted for this mathematical example.
+
+For implementation-level details and current defaults, consult the bundled guide:
+\begin{lstlisting}
+green guide
+green docs show statistical-methods
+green docs show manual
+\end{lstlisting}
+The guide's state-aware instructions govern actual workflow. This book supplies the statistical reasoning for deciding whether the resulting evidence answers a useful question.

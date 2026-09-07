@@ -6,6 +6,23 @@ on:
   workflow_call:
 
 jobs:
+  manual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[fielding]'
+      - name: Install optional PDF tools
+        run: sudo apt-get update && sudo apt-get install -y texlive-latex-extra texlive-fonts-recommended texlive-pictures lmodern
+      - name: Build the offline executable manual
+        run: green docs manual --output-dir build/robot-manual --pdf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robot-housekeeper-manual
+          path: build/robot-manual/
+          include-hidden-files: true
   test:
     strategy:
       matrix:

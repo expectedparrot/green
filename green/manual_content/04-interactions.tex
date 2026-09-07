@@ -1,0 +1,68 @@
+\section{When reliability matters more for harder chores}
+An additive model says that upgrading reliability from 80\% to 95\% gives the same utility gain whether the robot tidies toys or handles laundry. That is a substantive restriction. A household might tolerate occasional failures while tidying but place much greater value on reliability when a machine handles clothing.
+
+Allow a chores--reliability interaction:
+\begin{equation}
+V_j=\sum_d\beta_{d,l(j,d)}+\gamma_{c_j,q_j}.
+\end{equation}
+Now the reliability gain at chore bundle $c$ is
+\begin{equation}
+\Delta_q(c)=\beta_{q,95}-\beta_{q,80}
+             +\gamma_{c,95}-\gamma_{c,80}.
+\end{equation}
+The difference $\Delta_q(\mathrm{laundry})-\Delta_q(\mathrm{tidy})$ is a difference in differences. It is zero under the additive specification; an interaction lets it vary. This concerns \emph{utility gains}, not equal percentage-point changes in choice probabilities. Even additive logit can produce different probability changes in different choice sets.
+
+With three chore levels and two reliability levels, a fully crossed interaction adds $(3-1)(2-1)=2$ independent contrasts beyond main effects. Green includes cell terms and fits in an identified contrast space. The raw main-effect and cell columns are redundant, so do not interpret one stored cell coefficient as a standalone causal effect. Evaluate complete profiles and subtract their utilities, including both main and interaction terms. The plotted gains in the results chapter are computed this way with Green's utility resolver.
+
+\subsection{A separate, explicit teaching study}
+The original synthetic generator has no chores--reliability interaction. Fitting one to those responses would not demonstrate recovery of a deliberately nonzero effect. This exercise therefore creates a separate project and separate EP Results, keeping the original analysis intact.
+
+Starting in the manual's output directory, initialize the second study:
+\begin{lstlisting}
+green init interaction/study --type generic-conjoint
+cd interaction/study
+\end{lstlisting}
+Repeat the explicit definition commands in the study-setup chapter, from \code{green project describe} through \code{green validate}, omitting that chapter's initialization and directory change. These are the same six attributes, their printed labels, price candidates and none option, not an unseen JSON specification. The executable build repeats those exact listings. Then add the interaction \emph{before} generating this study's design:
+\begin{lstlisting}
+green interaction add chores reliability
+green interaction list
+green validate
+green design generate --name main \
+  --method bayesian-d-optimal --tasks-per-respondent 12 \
+  --alternatives 3 --versions 2 --seed 20260907
+green field build --design main --job-name main \
+  --output-dir robot-jobs
+\end{lstlisting}
+The design must identify the additional contrasts; reusing a main-effects design without checking its rank is unsafe. Green's identification check can reject an underidentified specification. Adding interactions after fielding does not manufacture missing variation.
+
+The separate generator keeps the original household coefficient distributions but adds
+\begin{equation}
+1.2\,\mathbf{1}\{c_j=\mathrm{laundry}\}
+   \mathbf{1}\{q_j=95\%\}
+\end{equation}
+to each real alternative's utility. This invented bonus multiplies that alternative's odds against an unchanged comparator by $e^{1.2}\simeq3.32$. It is a teaching assumption, not robot-market evidence. The outside option remains zero. All random choices still pass through the same local native EP Results serialization and import path:
+\begin{lstlisting}
+python - <<'PY'
+from green.manual import write_synthetic_results
+write_synthetic_results(
+    '.', 'robot-jobs', '..', respondents=120,
+    seed=20260907, laundry_reliability=1.2,
+)
+PY
+green data import-edsl ../synthetic-results.ep --design main \
+  --job-name main --assignments ../synthetic-assignments.json \
+  --name synthetic_interaction
+green data quality synthetic_interaction
+green estimate mnl --data synthetic_interaction \
+  --name mnl_interaction
+green estimate diagnose mnl_interaction
+green report partworths mnl_interaction
+\end{lstlisting}
+The helper performs no model calls and uses no EP key. The new truth file explicitly records the 1.2 bonus. It is not supplied to the estimator. The build also saves reports and checks provenance. If you changed the build's respondent count, use that count here too.
+
+The results compare known mean household utility gains with fitted pooled gains for all three chore bundles. Exact recovery is not expected: this is a finite sample from heterogeneous households fitted with a pooled model. No interaction bootstrap or significance test is run. A more flexible model also needs predictive checking on held-out tasks or respondents; a larger in-sample likelihood alone does not establish that an interaction belongs in a real study. With interactions, attribute importance and WTP need conditional, complete-profile contrasts rather than an unconditional reading of a main-effect report.
+
+Return to the original study for the following heterogeneity and market examples:
+\begin{lstlisting}
+cd ../../study
+\end{lstlisting}

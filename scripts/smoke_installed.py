@@ -27,6 +27,10 @@ assert run("dimension", "add", success=False)["errors"][0]["code"] == "CLI_USAGE
 assert run("docs", "show", "overview")["status"] == "ok"
 with tempfile.TemporaryDirectory(prefix="green-wheel-study-") as directory:
     root = Path(directory)
+    manual = run("docs", "manual", "--output-dir", str(root / "manual"), "--sources-only")
+    assert manual["data"]["example_executed"] is False
+    assert (root / "manual/manual.tex").exists()
+    assert (root / "manual/housekeeper.json").exists()
     spec = {
         "schema_version": "1.0",
         "study_type": "generic-conjoint",

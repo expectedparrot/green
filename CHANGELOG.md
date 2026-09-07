@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- Add the packaged LaTeX manual *A Robot in the House* and `green docs manual`.
+  Build a cited end-to-end conjoint textbook with actual offline synthetic-data
+  results, optional four-chain HB diagnostics, editable sources, and a hash
+  manifest. PDF building is optional; no EP key or external fielding is required.
+- Check manual assets in distributions and compile the executable PDF in CI.
+- Add decision-focused result graphics for preference allocation, price response,
+  revenue-index trade-offs, and known fictional segments, with auditable plot data.
+- Extend the manual's `--with-hb` path with blind two-class recovery, respondent
+  bootstrap intervals, paired price comparisons, WTP upgrades, and explicitly
+  provisional HB results when convergence diagnostics fail.
+- Add an isolated chores-by-reliability recovery exercise and competitive price,
+  entry, and withdrawal scenarios, with actual allocation graphics and an
+  explicit demonstration of pooled logit's IIA restriction.
+- Add the manual's executable validation chapter: native EP quality failures,
+  explicit task and household exclusions, new-household prediction without
+  training leakage, calibration graphics, and price-decision sensitivity.
+- Stabilize conjoint log-likelihood evaluation and retry precision-limited fits
+  with analytic curvature, retaining the original gradient tolerance and every
+  prespecified bootstrap sample.
+- Route the manual's mathematical answers through native EP Results and
+  `data import-edsl`; response JSON is now derived from that import.
+- Accept design-bound `--assignments` ledgers for native conjoint Results,
+  preserving missing assigned and unexpected answers for quality checks.
+
 ## 0.2.0
 
 - Fit valid opt-out responses with an explicit outside-option intercept in MNL,

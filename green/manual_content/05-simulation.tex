@@ -1,0 +1,108 @@
+\chapter{From utilities to preference simulations}
+\section{Average predictions, not only coefficients}
+For offers $j=1,\ldots,J$ and a fitted respondent panel, a share-rule prediction is
+\begin{equation}\label{eq:share}
+s_j=\frac{1}{R}\sum_{r=1}^R P_{rj}(\beta_r).
+\end{equation}
+With explicit weights, use the correspondingly normalized weighted sum. HB uses respondent predictions, latent classes use class weights, and pooled MNL has only one common preference vector. Generally,
+\begin{equation}
+\frac{1}{R}\sum_r\operatorname{softmax}(X\beta_r)
+\ne\operatorname{softmax}(X\bar\beta).
+\end{equation}
+For a binary choice with utility differences 4 and 0, the two households' mean choice probability is about $.741$, while applying logit to the mean difference of 2 gives $.881$. This nonlinear averaging issue is central, not a cosmetic adjustment.
+
+The generator's ``true DGP'' comparison in Chapter~\ref{chap:results} uses Equation~\ref{eq:share} with known household parameters. An estimated model gets neither those parameters nor the segment labels. Its comparison therefore includes finite-sample estimation error and any misspecification.
+
+\section{Three rules answer different questions}
+\textbf{Share rule:} apply logit probabilities within respondents or classes and then average. A none option participates in the denominator. These are preference shares conditional on the displayed competitive set, availability, awareness assumptions, and model.
+
+\textbf{First choice:} assign each respondent or class to the highest-utility alternative, splitting exact ties equally, then aggregate. A pooled model has just one preference vector, so its deterministic first-choice output can put the entire share on one offer. That concentration is a consequence of the model/rule combination, not evidence that every real household agrees.
+
+\textbf{Randomized first choice (RFC):} repeatedly perturb utilities, choose winners, and average. Green uses shared random attribute-level components: offers sharing a level share that shock. This creates similarity-sensitive substitution rather than treating every product disturbance as independent. Numeric part-worth interpolation also interpolates the attribute shocks; price-role dimensions are excluded from attribute-level shocks. Optional product-specific shocks use a Gumbel distribution. The defaults are attribute scale 1 and product scale 0.
+
+RFC is a simulation specification, not an estimator and not a numerical replica of Sawtooth's implementation.\cite{sawtooth} Its result depends on error scales, draws, and the seed. State them in reports. \code{--draws} controls RFC integration draws; it is not the number of HB posterior samples. Do not increase it and claim to have resolved posterior uncertainty.
+
+\begin{lstlisting}
+green market simulate mnl
+  --market housekeepers --rule share
+green market simulate mnl
+  --market housekeepers --rule first-choice
+green market simulate mnl
+  --market housekeepers --rule rfc --draws 2000 --seed 20260907
+\end{lstlisting}
+The executed transcript includes market creation and every product's complete configuration. All three use identical offers. Comparing different rules after changing the competitive set would confound two changes.
+
+\section{Sensitivity and a limited optimization}
+The price sweep changes only Private's monthly price; Basic and Complete remain fixed. Common random numbers are important when comparing stochastic simulations: independent noise at every price can create spurious wiggles. Green's stochastic sensitivity path shares its randomization settings across candidates.
+
+\begin{lstlisting}
+green market sensitivity mnl
+  --market housekeepers --vary Private.monthly_price --range 199:799:100
+green market optimize mnl
+  --market housekeepers --product Private
+  --attributes monthly_price --maximize revenue
+\end{lstlisting}
+The optimizer searches the configured candidate grid, not every real-valued price. Its revenue objective is price times preference share. Without market size, conversion calibration, costs, uptime, support expense, and competitor response, this is a revenue index, not a profit forecast or a launch recommendation. Constraining optimization to the tested range avoids unsupported extrapolation, but does not validate the model within that range.
+
+\input{05-competition.tex}
+
+\chapter{Willingness to pay and uncertainty}
+\section{Translate utility differences carefully}
+If price enters utility linearly with slope $b_p<0$, compensation for changing attribute level $a$ to $b$ satisfies
+\begin{equation}
+\Delta p=-\frac{\beta_b-\beta_a}{b_p}.
+\end{equation}
+This is a local model-based trade-off. It is not a binding offer or a claim that a household would actually pay that amount. Green's report fits a slope through the estimated price-level part-worths and reports each level's utility relative to the centered attribute baseline divided by the negative slope. The difference between two reported level WTP values yields their level-to-level contrast under that slope approximation.
+
+Because price is estimated with part-worths here, one summary slope can hide curvature. Inspect the price utilities and sensitivity curve before relying on the ratio. WTP has the price unit: in this study dollars per month, not purchase-price dollars. Avoid multiplying by an arbitrary ownership duration without modeling discounting, cancellation, and service coverage.
+
+\section{Propagate joint uncertainty}
+For posterior draw $s$, first compute the desired quantity using the jointly drawn parameters:
+\begin{equation}
+s_j^{(s)}=\frac{1}{R}\sum_rP_{rj}(\beta_r^{(s)}),\qquad
+W^{(s)}=-\frac{\Delta\beta^{(s)}}{b_p^{(s)}}.
+\end{equation}
+Then summarize these draws, for example with central 95\% quantiles. Do not divide a numerator's interval endpoints by a denominator's endpoints. Do not apply logit only to the posterior mean and call the result a posterior predictive average.
+
+Green propagates joint draws into supported reports and market simulations. Its aggregate WTP report is based on the aggregate utility/slope definition; it is not automatically the average of household-specific WTP ratios. Those are different estimands. If the price slope is weak or crosses zero, ratios can become unstable. Green withholds unsupported WTP uncertainty rather than presenting a reassuring finite interval; inspect the reason and price-slope diagnostics.
+
+For pooled MNL, optional respondent bootstrap resamples households with all their tasks, refits the model, and carries each joint fitted coefficient vector into downstream calculations. Resampling alternative rows destroys choice sets; resampling tasks as if households were unrelated ignores within-person dependence.
+\begin{lstlisting}
+green estimate mnl --data synthetic
+  --name mnl_bootstrap --bootstrap 200 --seed 20260907
+\end{lstlisting}
+Two hundred replications illustrate the command, not a universal accuracy recommendation. Assess refit failures and Monte Carlo stability of the quantiles. The fast default manual build does not run this bootstrap and does not print invented confidence intervals.
+
+\section{Four uncertainties that must not be collapsed}
+Parameter uncertainty concerns inference conditional on a model and data. Household sampling uncertainty concerns which households entered the study. Choice randomness concerns future choices conditional on preferences. Scenario uncertainty concerns future products, engineering performance, and the competitive set. Simulation integration error adds a numerical approximation issue of its own.
+
+HB intervals for this finite fitted panel do not automatically represent a new population sample. Neither HB nor a respondent bootstrap repairs an unrepresentative convenience sample. The evidence tiers in Chapter 1 are scenario uncertainty, not something a narrow coefficient interval can eliminate.
+
+Finally, optimizing over many candidates creates selection concerns. Intervals for individual candidates are not automatically selection-adjusted intervals for the winner. Compare plausible near-optimal offers and validate the chosen decision on new evidence rather than presenting the largest estimated revenue index as certain.
+
+\section{Execute uncertainty, rather than only describing it}
+The extended build (\code{--with-hb}) actually runs the 200-respondent-bootstrap command above and saves its joint inference artifact. It then uses the fitted model in the same market commands:
+\begin{lstlisting}
+green report wtp mnl_bootstrap
+green market simulate mnl_bootstrap --market housekeepers
+green market sensitivity mnl_bootstrap --market housekeepers \
+  --vary Private.monthly_price --range 199:799:100
+\end{lstlisting}
+The resulting share intervals are percentile confidence intervals from resampling whole households, including all their assigned tasks. They condition on the fitted specification and the sampled population being informative about the target. They do not repair hypothetical-choice bias or omitted interactions. The extended results report HB posterior intervals separately and label them provisional if chain diagnostics fail.
+
+\subsection{Compare prices within the same draw}
+At each bootstrap draw, evaluate all seven prices with the same coefficient vector. For price $p$, compute $R^{(s)}(p)=p\,s_{\mathrm{Private}}^{(s)}(p)$. For the neighboring prices \$599 and \$499, form
+\begin{equation}
+D^{(s)}=R^{(s)}(599)-R^{(s)}(499).
+\end{equation}
+Taking quantiles of these differences preserves covariance between the two predictions. Subtracting marginal interval endpoints does not. The extended build performs this post-processing with Green's utility-matrix and saved-draw functions; it is not a separate built-in price-comparison CLI command.
+
+We also count the winning price within each bootstrap sample. That shows how often the selected grid point changes under resampling; it is not a Bayesian probability that the price is optimal. Looking across many prices raises selection issues. Treat the neighboring-price contrast as exploratory, and do not call its interval selection-adjusted.
+
+\subsection{Translate uncertainty into an upgrade value}
+For a robot upgrade, such as approved remote assistance to no remote operator, calculate the utility contrast and price ratio within each joint draw. The results chapter reports these upgrade intervals alongside the centered-level summaries produced by \code{report wtp}. Never obtain the upgrade interval by subtracting two marginal WTP intervals.
+
+\subsection{Do not turn numerical failure into selective reporting}
+A bootstrap run must retain every prespecified replicate or fail visibly. It must not replace difficult samples with new ones. During development of this example, a refit encountered line-search precision loss close to its stopping threshold. Green now evaluates log likelihoods stably and can retry the identical objective with analytic curvature; a near-stationary Newton refinement must meet the original gradient tolerance. Genuine failed refits still abort the interval calculation. The audit retains the failed attempt from the manual's development run.
+
+The HB convergence failure is different: it concerns whether the Markov chains adequately explored their target, not whether a deterministic optimizer met its tolerance. More bootstrap replicates cannot fix it, and an optimizer fallback cannot certify the HB posterior.

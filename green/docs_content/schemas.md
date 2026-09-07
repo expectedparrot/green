@@ -40,4 +40,17 @@ Current row payloads:
 
 ## Next Steps
 
+For native conjoint EP Results, `green data import-edsl` accepts an optional
+`--assignments ledger.json`. The ledger must contain `design_hash` matching the
+saved design artifact and a nonempty `assignments` object mapping respondent IDs
+to nonempty lists of `[version, task_id]` pairs from that design. For example,
+`{"design_hash": "sha256:ACTUAL_HASH", "assignments": {"r1": [[1, 1], [1, 2]]}}`.
+The hash placeholder must be replaced with the real design hash.
+
+Unanswered, unassigned questions are omitted during normalization. Missing
+assigned answers, unexpected answers, and unknown respondents remain detectable
+by `data quality`; the ledger is not inferred from observed answers. The importer
+archives `assignments-source.json` and records its source hash in metadata and
+the import event. Human deployments must supply their actual allocation records.
+
 Run `green design inspect <name>` to view normalized design rows.

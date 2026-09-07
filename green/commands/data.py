@@ -196,6 +196,11 @@ def data_import_edsl(
     design: str | None = typer.Option(None, "--design"),
     name: str = typer.Option(..., "--name"),
     job_name: str | None = typer.Option(None, "--job-name"),
+    assignments: Path | None = typer.Option(
+        None,
+        "--assignments",
+        help="Design-bound JSON ledger of expected respondent tasks.",
+    ),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -215,6 +220,32 @@ def data_import_edsl(
         if not results_file.exists():
             raise NotFound("results file", str(results_file))
         native_ep = results_file.suffix == ".ep" or results_file.is_dir()
+        assignment_source = None
+        if assignments is not None:
+            if not native_ep or study_type != "generic-conjoint":
+                raise InvalidInput(
+                    "--assignments requires native conjoint Results.", {}
+                )
+            candidate = store.root / assignments
+            assignments = candidate if candidate.exists() else assignments
+            assignment_source = json.loads(assignments.read_text(encoding="utf-8"))
+            if assignment_source.get("design_hash") != design_event["artifact_hash"]:
+                raise ValidationFailed(
+                    "Assignment ledger does not match the design.", {}
+                )
+            from ..quality import evaluate_choice_quality
+
+            ledger = assignment_source.get("assignments")
+            if not isinstance(ledger, dict) or not ledger:
+                raise InvalidInput(
+                    "Assignment ledger must contain a nonempty assignments map.", {}
+                )
+            # Validate IDs and task references before creating any data artifacts.
+            evaluate_choice_quality(
+                read_artifact_json(store, design_event["path"], "design.parquet"),
+                [],
+                ledger,
+            )
         if native_ep:
             resolved_job = job_name or design or study_type
             generated = store.state()["generated"].get(resolved_job)
@@ -242,6 +273,23 @@ def data_import_edsl(
                 if resolved_job not in store.state().get("fieldings", {})
                 else None
             )
+            if assignment_source is not None:
+                parsed["assignments"] = assignment_source["assignments"]
+                expected = {
+                    (rid, *task)
+                    for rid, tasks in parsed["assignments"].items()
+                    for task in tasks
+                }
+                # Only omit unanswered, explicitly unassigned questions. Keep unexpected
+                # answers so quality checks flag them rather than silently losing data.
+                parsed["responses"] = [
+                    row
+                    for row in parsed["responses"]
+                    if (row["respondent_id"], row["version"], row["task_id"])
+                    in expected
+                    or row.get("answer_text") is not None
+                    or row["respondent_id"] not in parsed["assignments"]
+                ]
             parsed.update(
                 {
                     "design_hash": design_event["artifact_hash"]
@@ -339,6 +387,10 @@ def data_import_edsl(
             "artifact_hash": artifact_hash,
         }
         meta["assignments"] = parsed.get("assignments")
+        if assignment_source is not None:
+            write_json(abs_dir / "assignments-source.json", assignment_source)
+            meta["assignment_source"] = str(assignments)
+            meta["assignment_source_hash"] = file_hash(assignments)
         write_json(abs_dir / "meta.json", meta)
         event = store.append_event(
             "green data import-edsl",
@@ -352,6 +404,14 @@ def data_import_edsl(
                 "artifact_hash": artifact_hash,
                 "path": str(rel_dir),
                 "assignments": meta["assignments"],
+                **(
+                    {
+                        "assignment_source": meta["assignment_source"],
+                        "assignment_source_hash": meta["assignment_source_hash"],
+                    }
+                    if assignment_source is not None
+                    else {}
+                ),
             },
         )
         meta["created_by_event"] = event["seq"]

@@ -1,0 +1,47 @@
+\section{Competition is part of the question}
+A price sweep changes one offer. A competitive scenario changes the available set or a rival's configuration while keeping fitted preferences fixed. Preserve the baseline so that each difference has a clear reference. From the original study directory:
+\begin{lstlisting}
+green market clone housekeepers rival_price_cut
+green market update-product rival_price_cut Complete \
+  monthly_price=599
+green market simulate mnl --market rival_price_cut --rule share
+\end{lstlisting}
+Only Complete's price changes, from \$799 to \$599. Private remains \$499 and all nonprice features are unchanged. Compare each product's share, including none, against \code{housekeepers}; do not report Private's change without explaining where the rest of the predicted allocation goes.
+
+\subsection{The identical-entrant test}
+Create another independent clone and add an offer with precisely Private's attributes and price:
+\begin{lstlisting}
+green market clone housekeepers identical_entrant
+green market add-product identical_entrant Twin \
+  chores=dishes reliability=95_percent preparation=10_minutes \
+  remote_help=never home_setup=standard monthly_price=499
+green market simulate mnl --market identical_entrant --rule share
+\end{lstlisting}
+Twin is a label, not an estimated brand effect. Pooled logit gives it the same systematic utility as Private. Let $s$ be Private's baseline share. Adding one identical alternative gives each copy share $s/(1+s)$, and their combined share becomes $2s/(1+s)$. Every unchanged alternative's old share is divided by $1+s$. The new offer therefore draws proportionately from \emph{all} incumbents and none, not exclusively from its identical counterpart.
+
+This is the independence of irrelevant alternatives (IIA) property:
+\begin{equation}
+\frac{P_j}{P_k}=\exp(V_j-V_k).
+\end{equation}
+The odds between two unchanged alternatives do not depend on a third offer. A duplicate can thus increase the predicted combined share of an unchanged type of product. Whether this is reasonable depends on what respondents perceive as genuinely distinct choices and on the error structure. Product names alone cannot tell the model that two robots are close substitutes with correlated unobserved appeal.
+
+The results chapter plots all allocations and checks Basic/Complete odds before and after entry. The extended build also runs these scenarios with the selected two-class fit. Averaging class-specific probabilities can change aggregate odds because the denominator changes differently in each class. Each class still obeys IIA, and latent classes do not automatically solve every similarity problem. Correlated-error or nested specifications would need separate support and validation; they are not estimated by these commands.
+
+\subsection{Withdrawal without editing the baseline}
+Suppose Private is unavailable. Construct a fresh market containing the two remaining offers, copying their explicit baseline configurations:
+\begin{lstlisting}
+green market create without_private
+green market add-product without_private Basic \
+  chores=tidy reliability=80_percent preparation=30_minutes \
+  remote_help=with_permission home_setup=marked_storage \
+  monthly_price=199
+green market add-product without_private Complete \
+  chores=laundry reliability=95_percent preparation=10_minutes \
+  remote_help=with_permission home_setup=standard monthly_price=799
+green market simulate mnl --market without_private --rule share
+\end{lstlisting}
+The study's enabled none option remains in the simulation. Green also has \code{market remove-product}, but it requires explicit destructive-action confirmation with \code{--force}. This exercise does not use that path or delete any product definition.
+
+Under pooled logit, removing Private renormalizes each remaining share by $1/(1-s)$. This predicts an aggregate redistribution, not a respondent-level switching matrix. Even differences between household probability vectors are not observed transitions. Real substitution additionally depends on awareness, availability, budgets, inertia and competitive responses, none of which is established by a static preference simulation.
+
+The executed scenarios are point-estimate comparisons. They do not inherit uncertainty bands merely because a bootstrap model exists elsewhere in the study. For parameter uncertainty, explicitly simulate a bound bootstrap or converged HB model and compare scenarios within the same joint draws. For scenario uncertainty, vary plausible rival offers and availability assumptions themselves. Keep those two exercises distinct.

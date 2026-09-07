@@ -1,0 +1,82 @@
+\section{Create an empty study}
+Start with an empty project, not an imported file. Choose a parent directory where you want to keep your work; \code{robot-study} must be a new directory.
+\begin{lstlisting}
+green init robot-study --type generic-conjoint
+cd robot-study
+\end{lstlisting}
+\code{init} creates the directory and Green's \code{.green} project records. \code{generic-conjoint} means that alternatives are bundles of attribute levels. At this point there are no attributes, choice tasks, or responses. \code{cd} changes your shell's working directory; subsequent commands find the project there without a repeated \code{--project-dir} flag.
+
+\section{Record what every offer promises}
+The common concept statement belongs in the study, not only in the analyst's head. \code{project describe} stores the text used in fielding prompts. Here is the complete statement for this example; it is one quoted argument, visually wrapped to fit the page.
+\begin{lstlisting}
+green project describe "FICTIONAL ROBOT HOUSEKEEPER SUBSCRIPTION. Teaching study only: performance and prices are hypothetical, not manufacturer claims. Assume a single-floor home with compatible appliances, electricity, Wi-Fi, a charging space, and an adult available for exceptional failures. All offers include maintenance, an emergency stop, room exclusion controls, and the same cancellation terms. No cooking, sharp-tool handling, childcare, or personal care. Each option is a monthly subscription, not an installment purchase. Reliability means the share of supported chore attempts completed without rescue; failed attempts stop safely. Household preparation is scheduled weekly setup/maintenance time, excluding exceptional rescue. Remote help means a trained operator may see the immediate work area and control the robot only during a session explicitly approved by the household; it does not permit unrestricted access. Choose none to keep current housekeeping arrangements. No real people or language models supplied the bundled example's responses."
+green project show
+\end{lstlisting}
+Inspect the returned description. It is held constant across offers; the attributes below describe what changes. The synthetic-data warning applies to this teaching study, not to a future human study that has yet to collect its own observations.
+
+\section{Define supported chores}
+An \emph{attribute} is a feature that varies across offers. Green calls it a \emph{dimension}. The internal name \code{chores} is what commands and data use; the label ``Supported chores'' is the reader-facing heading. Add the dimension, then its three possible levels:
+\begin{lstlisting}
+green dimension add chores --type categorical --label "Supported chores"
+green level add chores tidy dishes laundry
+green level label chores tidy "Put small loose items into designated baskets"
+green level label chores dishes "Tidying plus clear the table and load/unload compatible dishwasher"
+green level label chores laundry "Tidying and dishes plus load washer and fold dry towels"
+\end{lstlisting}
+\code{categorical} asks Green to estimate separate level utilities. The names \code{tidy}, \code{dishes}, and \code{laundry} are stable identifiers, not adequate survey wording on their own. \code{level label} supplies their precise meanings. In particular, the laundry bundle adds two specified tasks; it does not promise to handle every aspect of laundry.
+
+\section{Define reliability and household effort}
+Reliability has two levels, expressed as completed chore attempts rather than a vague adjective such as ``reliable.'' Scheduled preparation is a separate dimension with a different unit and interpretation.
+\begin{lstlisting}
+green dimension add reliability --type categorical --label "Chores completed without rescue"
+green level add reliability 80_percent 95_percent
+green level label reliability 80_percent "80 out of 100 supported chore attempts"
+green level label reliability 95_percent "95 out of 100 supported chore attempts"
+
+green dimension add preparation --type categorical --label "Scheduled household preparation per week"
+green level add preparation 10_minutes 30_minutes
+green level label preparation 10_minutes "10 minutes per week"
+green level label preparation 30_minutes "30 minutes per week"
+\end{lstlisting}
+These identifiers contain numbers, but both dimensions are categorical here. We estimate the contrast between their two stated levels without imposing an extrapolation to untested reliability percentages or preparation times.
+
+\section{Define remote assistance and storage requirements}
+Remote assistance varies the permission policy. Home setup varies whether existing storage works or the household must use marked bins. Keep these separate: disliking an operator's access is not the same preference as disliking a rearranged home.
+\begin{lstlisting}
+green dimension add remote_help --type categorical --label "Remote human assistance"
+green level add remote_help never with_permission
+green level label remote_help never "No remote human operator"
+green level label remote_help with_permission "Remote operator only for explicitly approved sessions"
+
+green dimension add home_setup --type categorical --label "Required home setup"
+green level add home_setup standard marked_storage
+green level label home_setup standard "Works with existing storage locations"
+green level label home_setup marked_storage "Requires designated, marked storage bins"
+\end{lstlisting}
+The short remote-assistance label depends on the full concept statement: explicit approval permits work-area visibility and control only for that session. Preview both together before showing this instrument to anyone.
+
+\section{Define price, including its unit and model}
+Price is numeric. The allowed range is \$199--\$799 per month, and the design draws prices from three candidate values. Unlike the categorical dimensions, this dimension declares its candidate numbers directly:
+\begin{lstlisting}
+green dimension add monthly_price --type continuous --range 199:799 --role price --unit USD --utility partworth --candidate-values 199,499,799 --label "Monthly subscription"
+green constraint add monthly_price --monotone decreasing
+\end{lstlisting}
+\code{--role price} tells reporting and simulation which dimension represents money. \code{--unit USD} supplies the currency; the monthly period is specified in the label and concept statement. \code{--utility partworth} estimates separate utilities at the candidate prices and interpolates between them. A numeric dimension does not by itself impose linear price utility.
+
+The decreasing-price constraint records the expected direction for a diagnostic check. It does not force estimated utilities to decrease. Review any reported violation instead of assuming the command has prevented one.
+
+\section{Allow the household to decline every offer}
+Without an opt-out, the task asks only which robot offer is preferred. Our decision also needs the possibility that the household prefers its current arrangements:
+\begin{lstlisting}
+green option none --enable
+green dimension list
+green validate
+\end{lstlisting}
+The dimension list should now contain exactly six dimensions, with the labels and levels entered above. The none alternative is added to choice tasks; it is not a seventh attribute. \code{validate} checks the current project definition and provenance, not consumer comprehension or engineering feasibility. Inspect \code{data}, \code{artifacts}, \code{warnings}, \code{errors}, and \code{next_steps} in each command's JSON response.
+
+We have now built the study definition. We have not designed tasks, collected responses, or estimated preferences. The next chapter constructs the tasks from these explicit ingredients. Finish all six intended dimensions before proceeding to design.
+
+\section{Where the JSON file fits}
+The packaged \code{housekeeper.json} is a declarative reference copy of the study we just constructed: it records the description, six dimensions and their labels, price settings, none option, and diagnostic constraint. It is not required to follow these steps. The manual build executes the command listings above, and tests compare the resulting definition with that reference file so they cannot silently drift apart.
+
+All following chapter commands assume you remain in \code{robot-study}. Input files stored in its parent need a \code{../} prefix. The automated build names its isolated project \code{study} instead; to inspect its already-completed analysis, enter that directory inside the book's output folder. Do not rerun creation commands over existing resources. Its mathematical responses belong to its own generated design; a new study must generate or collect responses for its own tasks.

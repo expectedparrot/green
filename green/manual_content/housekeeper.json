@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "study_type": "generic-conjoint",
+  "description": "FICTIONAL ROBOT HOUSEKEEPER SUBSCRIPTION. Teaching study only: performance and prices are hypothetical, not manufacturer claims. Assume a single-floor home with compatible appliances, electricity, Wi-Fi, a charging space, and an adult available for exceptional failures. All offers include maintenance, an emergency stop, room exclusion controls, and the same cancellation terms. No cooking, sharp-tool handling, childcare, or personal care. Each option is a monthly subscription, not an installment purchase. Reliability means the share of supported chore attempts completed without rescue; failed attempts stop safely. Household preparation is scheduled weekly setup/maintenance time, excluding exceptional rescue. Remote help means a trained operator may see the immediate work area and control the robot only during a session explicitly approved by the household; it does not permit unrestricted access. Choose none to keep current housekeeping arrangements. No real people or language models supplied the bundled example's responses.",
+  "option_none": true,
+  "dimensions": [
+    {"name": "chores", "label": "Supported chores", "type": "categorical", "levels": ["tidy", "dishes", "laundry"], "level_labels": {"tidy": "Put small loose items into designated baskets", "dishes": "Tidying plus clear the table and load/unload compatible dishwasher", "laundry": "Tidying and dishes plus load washer and fold dry towels"}},
+    {"name": "reliability", "label": "Chores completed without rescue", "type": "categorical", "levels": ["80_percent", "95_percent"], "level_labels": {"80_percent": "80 out of 100 supported chore attempts", "95_percent": "95 out of 100 supported chore attempts"}},
+    {"name": "preparation", "label": "Scheduled household preparation per week", "type": "categorical", "levels": ["10_minutes", "30_minutes"], "level_labels": {"10_minutes": "10 minutes per week", "30_minutes": "30 minutes per week"}},
+    {"name": "remote_help", "label": "Remote human assistance", "type": "categorical", "levels": ["never", "with_permission"], "level_labels": {"never": "No remote human operator", "with_permission": "Remote operator only for explicitly approved sessions"}},
+    {"name": "home_setup", "label": "Required home setup", "type": "categorical", "levels": ["standard", "marked_storage"], "level_labels": {"standard": "Works with existing storage locations", "marked_storage": "Requires designated, marked storage bins"}},
+    {"name": "monthly_price", "label": "Monthly subscription", "type": "continuous", "range": "199:799", "role": "price", "unit": "USD", "utility": "partworth", "candidate_values": [199, 499, 799]}
+  ],
+  "constraints": [{"dimension": "monthly_price", "monotone": "decreasing"}]
+}

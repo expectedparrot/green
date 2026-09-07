@@ -24,6 +24,19 @@ surface as apparent zero preference.
 
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
 
+The packaged LaTeX manual, *A Robot in the House*, teaches conjoint analysis
+end-to-end with a reproducible robot-housekeeper example:
+
+```bash
+green docs manual --output-dir robot-manual --pdf
+```
+
+Green's fielding extra is required, but no EP key is needed: the example saves
+explicitly labeled mathematical choices as native EP Results and imports them
+through the human-compatible EDSL path. Tables and plots come from actual local Green runs. Omit `--pdf` if
+TeX is unavailable; add `--with-hb` for a slower, four-chain local HB analysis.
+See [manual options and requirements](green/docs_content/manual.md).
+
 Also see the worked [MaxDiff](https://expectedparrot.github.io/green/maxdiff.html),
 [Gabor-Granger](https://expectedparrot.github.io/green/gabor-granger.html),
 [Van Westendorp](https://expectedparrot.github.io/green/van-westendorp.html),

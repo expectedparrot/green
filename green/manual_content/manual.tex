@@ -1,0 +1,102 @@
+\documentclass[11pt,oneside]{book}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor,listings}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\input{version.tex}
+\setcounter{tocdepth}{1}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{.55em}
+\setlength{\emergencystretch}{3em}
+\definecolor{ShellCommand}{HTML}{174EA6}
+\definecolor{ShellOption}{HTML}{7030A0}
+\definecolor{ShellString}{HTML}{166534}
+\definecolor{ShellComment}{HTML}{576575}
+\lstdefinestyle{greenbash}{
+  language=bash,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{ShellCommand}\bfseries,
+  keywordstyle=[2]\color{ShellOption},
+  stringstyle=\color{ShellString},
+  commentstyle=\color{ShellComment}\itshape,
+  morekeywords={green,ep,runway,uv},
+  alsoletter={-},
+  morekeywords=[2]{--type,--label,--range,--role,--unit,--utility,
+    --candidate-values,--monotone,--enable,--project-dir,--name,--method,
+    --tasks-per-respondent,--alternatives,--versions,--seed,--design,
+    --job-name,--output-dir,--survey,--schema,--human-survey,--output,
+    --data,--chains,--warmup,--iterations,--market,--rule,--draws,--vary,
+    --product,--attributes,--maximize,--bootstrap,--pdf,--with-hb,
+    --sources-only,--input,--kind,--require-report,--respondents,--assignments,
+    --missing-choice-policy,--classes},
+  breaklines=true,
+  breakatwhitespace=true,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!20},
+  backgroundcolor=\color{black!3},
+  showstringspaces=false
+}
+\lstset{style=greenbash}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\E}{\mathbb{E}}
+\title{A Robot in the House\\\large Conjoint Analysis from Question to Decision with Green}
+\author{Green project}
+\date{First working edition --- September 2026\\Built with Green \GreenVersion}
+\begin{document}
+\frontmatter
+\maketitle
+\chapter*{How to use this book}
+This is a worked introduction to choice-based conjoint analysis, with one decision running through the mathematics, study specification, estimation, and market simulator: what sort of robot housekeeping service might households prefer?
+
+The example is deliberately prospective. Robots that clean floors are established products; general household manipulation is much less mature. A study can explore future offers without pretending that every offer can be bought today. It must tell respondents which assumptions they are being asked to accept.
+
+\textbf{All bundled responses and numerical results are synthetic.} They come from an inspectable mathematical generator, not people, language models, or a manufacturer study. The generator defines its own truth, allowing us to compare estimated predictions with known probabilities. This is a software and statistical teaching exercise, not evidence of demand for household robots.
+
+The first working edition includes an executable pooled-logit analysis, a separate chores--reliability interaction study, competitive scenarios, and optional full hierarchical Bayes estimation. It explains a human-fielding workflow, but does not recruit participants or publish a survey. No Expected Parrot (EP) key is needed to build it. Normal builds use local EP serialization but make no remote calls. The optional HB build is local computation, not paid model inference.
+
+Read the study-definition, design and fielding chapters before collecting any real responses. The analysis chapters explain estimation, simulation and uncertainty; Chapter~\ref{chap:validation} challenges the data and predictions. Chapter~\ref{chap:results} contains this build's generated results, followed by a decision checklist. Mathematical symbols describe the model; command listings describe Green's implementation. They are not interchangeable promises about unimplemented functionality.
+
+\section*{Build the book}
+From an environment with Green and its \code{fielding} extra installed (EDSL is needed for local EP Results serialization, not remote execution):
+\begin{lstlisting}
+green docs manual --output-dir robot-manual --pdf
+green docs manual --output-dir robot-manual-hb --pdf --with-hb
+green docs manual --output-dir robot-manual-sources --sources-only
+\end{lstlisting}
+Each output directory must be new. Omit \code{--pdf} if TeX is unavailable: the example, LaTeX sources, and result tables are still exported. PDF compilation needs \code{pdflatex} with the packages used by this source, including PGFPlots, Latin Modern, and xurl. Compilation disables shell escape. The source-only mode never fabricates numerical results.
+
+\code{commands.json} records actual CLI invocations and their JSON envelopes. \code{results.json} holds the chapter's numerical inputs. \code{synthetic-truth.json} records the fictional respondents' parameters. The isolated \code{study/.green} directory retains Green's event history, designs, data, analyses, and reports. \code{build-manifest.json} records versions and file hashes. Seeds support reproduction in a compatible numerical environment; they do not promise byte-identical PDFs across TeX installations.
+\tableofcontents
+\mainmatter
+\input{01-question.tex}
+\input{02-design.tex}
+\input{03-fielding.tex}
+\input{04-estimation.tex}
+\input{05-simulation.tex}
+\input{06-validation.tex}
+\chapter{The executable results}
+\label{chap:results}
+The build runs a fixed-seed design, synthetic response generation, pooled estimation, saved reports, three simulation rules, a price sweep, and a discrete price optimization. Optional HB results appear only if that analysis was actually run. Consult \code{commands.json} for warnings and exact arguments; an exit status alone is not an inference-quality assessment.
+
+The three hypothetical offers are intentionally unbranded. Basic costs \$199/month and combines tidying, 80\% reliability, 30 minutes of weekly preparation, approved remote assistance, and marked storage. Private costs \$499/month and combines dishes, 95\% reliability, 10 minutes of preparation, no remote operator, and standard storage. Complete costs \$799/month and combines the expanded laundry bundle, 95\% reliability, 10 minutes of preparation, approved remote assistance, and standard storage. These names are labels, not claims that an offer performs every household chore.
+
+\IfFileExists{generated/results.tex}{\input{generated/results.tex}}{\begin{quote}\textbf{Sources-only edition.} The example has not been executed. Run \code{green docs manual} without \code{--sources-only} in a new directory to generate actual numerical tables and a plot.\end{quote}}
+\input{06-decisions.tex}
+\appendix
+\chapter{Executed command transcript}
+This appendix collects the substantive commands used to build the example. The automated build also calls \code{green next} for agent workflow guidance; those checks remain in \code{commands.json} and are omitted here because they neither define the study nor perform an analysis. The offline teaching branch imports mathematical responses and never enters external fielding. External publication or paid execution requires separate approval.
+
+The readable transcript starts in \code{MANUAL_DIR}, initializes an empty project, and enters \code{study} once. It then constructs the definition with the same commands taught in Chapter 2, without importing a hidden specification. Subsequent commands omit repeated project-directory flags and use relative input paths. \code{MANUAL_DIR} is a path placeholder, not a shell variable automatically set by Green. The exact, unshortened invocations and JSON envelopes remain in \code{commands.json}. These commands explain a completed run; replaying them over that run will encounter existing-name conflicts. Rebuild into a fresh directory instead. Between field-package construction and import, the build calls \code{green.manual.write_synthetic_results}, as shown in the fielding chapter, to save mathematical choices as native EP Results. The response JSON is derived by \code{data import-edsl}, not independently authored.
+\IfFileExists{generated/commands.txt}{\lstinputlisting{generated/commands.txt}}{No commands were executed in this sources-only build.}
+\input{references.tex}
+\end{document}

@@ -1,0 +1,125 @@
+\chapter{Utility, identification, and experimental design}
+\section{From attributes to choice questions}
+We have defined what a robot offer can contain. Now we need to decide which offers to show together. A \emph{profile} is one complete robot configuration, with one level from each of the six attributes. A \emph{choice task} is one question asking the household to choose among several such profiles.
+
+In plain language, the following command says: \emph{Build a design called main, containing two versions of 12 questions each. Put three robot offers in each question, and choose the comparisons using an information-based design criterion. Use a fixed random seed so the design can be reproduced.}
+\begin{lstlisting}
+green design generate --name main \
+  --method bayesian-d-optimal --tasks-per-respondent 12 \
+  --alternatives 3 --versions 2 --seed 20260907
+\end{lstlisting}
+The backslashes continue one Bash command across lines. They are not separate commands. Other listings without backslashes should be joined into one command when they have been split across source lines for readability.
+
+\begin{longtable}{p{.39\textwidth}p{.53\textwidth}}
+\toprule Argument & What it means here \\\midrule\endhead
+\code{design generate} & Construct choice tasks from the attributes and levels already stored in the current project. This does not collect responses or fit a model. \\
+\code{--name main} & Save the design under the arbitrary name \code{main}. Later, \code{--design main} identifies these tasks. The name has no statistical meaning. \\
+\code{--method bayesian-d-optimal} & Select comparisons using an information criterion intended to help estimate the preference effects jointly. The exact meaning of Bayesian in this particular call is explained below. \\
+\code{--tasks-per-respondent 12} & Put 12 choice questions in each version. A task is one choice among bundles, not one question per attribute. This is a teaching workload, not a universal recommendation. \\
+\code{--alternatives 3} & Display three real robot offers, labeled A, B, and C. Because we separately enabled the none option, each task actually offers four answers: A, B, C, or None of these. \\
+\code{--versions 2} & Create two sets of 12 tasks, for 24 authored tasks in total. The intended study assigns each household one version; this command does not implement that assignment in a human survey. \\
+\code{--seed 20260907} & Fix the random choices used during design generation. The number is just a convenient seed, written like a date; it has no special statistical significance. Reproduction assumes the same definition, ordering, implementation, and numerical environment. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Why use these settings?}
+Three real alternatives permit trade-offs without asking respondents to compare an entire catalog on one screen. Twelve tasks limit the workload we ask each fictional household to complete. Two versions broaden the comparisons across the sample while keeping the intended individual workload at 12. A human pilot must test whether those choices are understandable and tolerable; the phone screenshot in the fielding chapter shows why workload is about layout and wording as well as question count.
+
+There are $3\times2^4\times3=144$ possible real profiles in this study before task construction. We do not ask every household to evaluate all 144. This command generates $2\times12=24$ tasks, containing 72 real-profile appearances plus 24 none alternatives: 96 rows in the long-format design file. Appearances are not necessarily distinct configurations; a profile may occur in more than one task.
+
+\subsection{What D-optimal means before the mathematics}
+An informative collection of comparisons helps disentangle effects. If expensive offers always had more chores, choices would have difficulty separating a preference for more chores from a dislike of higher prices. A D-optimal criterion evaluates how much joint information the selected tasks provide about the coefficients under an assumed choice model. It does not maximize how attractive the offers look or guarantee that every individual question is difficult.
+
+Green searches a candidate pool greedily, adding the task that most improves the criterion at each step. This is a search procedure, not a certificate of the globally best possible design. For our 144 profiles and three alternatives, there are more possible triplets than the search evaluates.
+
+The Bayesian extension averages the criterion over possible preference coefficients supplied as priors. \textbf{This command supplies no priors.} Green therefore evaluates the local zero-coefficient case: the scored real alternatives begin with equal predicted probabilities. The method name does not mean Green already knows household preferences or has fitted a Bayesian model. With a suitable pilot, a later design could use explicit nonzero, uncertain priors.
+
+\subsection{Inspect what was created}
+\begin{lstlisting}
+green design inspect main
+green design validate main
+\end{lstlisting}
+Inspect the task preview, design counts, and identifiability diagnostics. The design is stored under \code{.green/designs/main/}; it is not yet an EDSL survey, a respondent allocation, or a dataset of answers. Those are separate stages.
+
+Our mathematical response generator assigns one version to each fictional household. The current human-fielding package, by contrast, exposes all 24 authored tasks for inspection. A real deployment still needs a tested one-version-per-household allocation; simply passing \code{--versions 2} here does not make that happen.
+
+\section{A choice model}
+\subsection{What are we assuming a household does?}
+Imagine a household comparing a cheap tidying robot, a more reliable dishwashing offer, and a laundry-capable offer, with the option of keeping its current arrangements. We model its answer as choosing whichever alternative has the highest \emph{utility}: an index of how attractive that alternative is to this household on this occasion. This is a model of the recorded choice, not a claim that people consciously calculate scores.
+
+For household $r$, task $t$, and alternative $j$, write
+\begin{equation}
+U_{rtj}=V_{rtj}+\epsilon_{rtj},\qquad V_{rtj}=x_{tj}^{\mathsf T}\beta_r.
+\end{equation}
+Here $U$ is total utility, $V$ is the part represented by our measured attributes and coefficients, and $\epsilon$ is what that representation leaves out. The row $x_{tj}$ encodes the displayed levels; $\beta_r$ describes how household $r$ values them. Writing $U=V+\epsilon$ alone imposes little: we can define the error as whatever remains. The substantive restrictions come from our chosen form for $V$ and assumptions about $\epsilon$.\cite{train}
+
+The choice set $C_t$ includes all three displayed robot offers and none. We interpret none as keeping current housekeeping arrangements, not as an offer with every attribute at its lowest level. The task assumes respondents understand the common concept and can meaningfully compare these hypothetical subscriptions. If a household reads 95 out of 100 attempts as a safety guarantee, or reads the laundry bundle as washing all clothing, its answer may concern a different product from the one we intended.
+
+\subsection{Adding up attribute contributions}
+For a real robot offer, the main-effects specification can be unpacked as
+\begin{align}
+V_{rtj}={}&f_{r,\mathrm{chores}}(c_{tj})
+ +f_{r,\mathrm{reliability}}(q_{tj})
+ +f_{r,\mathrm{preparation}}(h_{tj}) \notag\\
+&+f_{r,\mathrm{remote}}(a_{tj})
+ +f_{r,\mathrm{setup}}(s_{tj})
+ +f_{r,\mathrm{price}}(p_{tj}).
+\end{align}
+Each $f$ supplies the part-worth for that attribute's displayed level. The compact expression $x^{\mathsf T}\beta_r$ implements this sum. It is linear in the coefficients, but does not require utility to be linear in every physical measurement: our price specification has separate part-worths at \$199, \$499, and \$799, with interpolation between them.
+
+The important assumption is \emph{additivity across attributes}. For a given household, the utility gain from moving reliability from 80\% to 95\% is the same whether the robot only tidies or also handles dishes and the specified laundry tasks. It is also the same at each price. The resulting change in choice probability need not be the same, because probabilities depend on all the offers in the question.
+
+For a purely illustrative household, suppose the 80-to-95\% reliability improvement adds $0.8$ utility units, while raising the monthly price from \$199 to \$499 subtracts $0.5$. Changing both, with everything else fixed, adds $0.8-0.5=0.3$ to systematic utility. These are invented teaching numbers, not estimates from our synthetic run. The calculation shows how separate attribute effects let us predict a bundle that was not itself directly compared with every other bundle.
+
+But reliability might matter \emph{more} when a robot handles dishes than when it moves loose items. That would require a chores-by-reliability \emph{interaction}: an extra effect for the combination beyond the two separate contributions. The main-effects model used in this walkthrough does not include it. Adding such effects would require a corresponding model specification and a design capable of identifying them; HB alone does not add them.
+
+This specification is also \emph{compensatory}: a finite privacy penalty can be offset by sufficiently favorable contributions elsewhere. A household that refuses any remote operator regardless of price instead has a hard screening rule. A large negative remote-assistance coefficient can approximate that behavior over the tested offers, but does not encode an absolute veto. Whether such rules matter is a question for piloting and validation, not something additivity settles.
+
+\subsection{What the error term means}
+An error need not mean that the household made a mistake. A respondent may picture a particular room when considering marked storage, notice one detail more than another, or have reasons for preferring an offer that our six attributes do not record. From the analyst's perspective these can affect a choice without appearing in $V$. Thus the model can give an offer the highest systematic utility without predicting that it wins every time.
+
+Distinguish this unexplained component from two other uncertainties. A persistent dislike of remote assistance belongs in the household's $\beta_r$, not automatically in a fresh random shock every question. Uncertainty about the estimated value of that coefficient comes from limited data and is handled through estimation uncertainty. Choice-level error, differences between households, and uncertainty about estimated preferences are not interchangeable.
+
+Nor does adding an error term repair a bad questionnaire or missing interaction. If laundry offers systematically prompt unmeasured worries about damaged clothes, treating the remainder as unrelated noise can misrepresent what the estimated chores effect means. A respondent may even make perfectly repeatable choices while the analyst still lacks the information to predict them.
+
+\subsection{The extra assumptions that give us logit}
+Conditional on the displayed attributes and $\beta_r$, assume the errors are independent across alternatives and choice occasions and share a type-I extreme-value (Gumbel) distribution with a common scale, normalized to one. Together with choosing the largest $U$, these assumptions give the multinomial logit probability\cite{train}
+\begin{equation}\label{eq:logit}
+P_{rtj}(\beta_r)=\frac{\exp(V_{rtj})}{\sum_{k\in C_t}\exp(V_{rtk})}.
+\end{equation}
+The distribution is a modeling choice, not a finding about robot buyers. Its scale controls how strongly utility differences concentrate choices. For finite utilities, every included answer has positive probability, including none.
+
+One consequence is \emph{independence of irrelevant alternatives} (IIA), conditional on the coefficients:
+\begin{equation}
+\frac{P_{rtA}}{P_{rtB}}=\exp(V_{rtA}-V_{rtB}).
+\end{equation}
+Changing a third offer does not change these odds if A's and B's utilities stay fixed. For example, one robot and none, both with systematic utility zero, each receive probability $1/2$. Add an identical robot offer and the model gives each of the three answers $1/3$: the combined robot share rises to $2/3$. If the added offer is merely a duplicate listing, that may be implausible. Two very similar robots can share unobserved attractions or concerns that independent errors fail to capture.
+
+We also hold $\beta_r$ fixed across a household's tasks. Learning what the robot can do, becoming tired, or comparing later prices with the first price seen can violate that simplification. Shared respondent coefficients can create dependence across answers even when the errors are conditionally independent. HB models that persistent taste variation; it does not automatically model fatigue or correlated task shocks. Averaging logit probabilities over heterogeneous coefficients can relax aggregate IIA, although each conditional logit still has the property.\cite{train}
+
+\subsection{Why utility has no natural zero or unit}
+Only within-task utility differences identify preferences. Adding the same constant to every alternative leaves probabilities unchanged. For each attribute Green reports centered level utilities. The none alternative has its own intercept relative to the real profiles. Our generator instead sets none to zero and gives real profiles an intercept; these are equivalent normalizations, not inconsistent behavioral models.
+
+For an attribute with levels $1,\ldots,L$, centered part-worths obey $\sum_l\beta_l=0$. A difference $\beta_b-\beta_a$ is invariant to centering. A negative centered utility for 80\% reliability means it contributes less than the attribute's average level utility; it does not prove that the household dislikes owning that robot overall.
+
+Utility is not happiness measured in physical units. Multiplying systematic utility relative to the error scale changes choice concentration; changing both scales together is not identified from choices. Individual coefficients require their coding convention, and raw utility scales from separately estimated studies are not comparable as if they were dollars.
+
+Taken together, these assumptions turn a small set of comparisons into predictions about many configurations. That is the model's practical value and the reason to challenge it: use robot-specific pilot feedback and held-out choices to check whether the trade-offs, substitution patterns, and stability it assumes are credible.
+
+\section{The information in a design}
+Let $X_t$ stack the rows in task $t$, and $p_t$ contain its logit probabilities. The expected information contribution is
+\begin{equation}
+I_t(\beta)=X_t^{\mathsf T}\{\operatorname{diag}(p_t)-p_tp_t^{\mathsf T}\}X_t.
+\end{equation}
+Information adds over independent choice occasions conditional on the model. A D-optimal criterion rewards a large $\log\det I$ in the identifiable coefficient space. A Bayesian design averages the criterion over supplied prior draws. The implementation's exact search and diagnostics remain the authority, not this compact mathematical description.
+
+With no uncertain priors supplied, this example uses the zero-coefficient local case of Green's Bayesian-D-optimal path. It is not integrating rich prior uncertainty just because the command contains ``bayesian.'' A pilot can provide defensible prior location and dispersion; report how the prior was formed and test design robustness to it.
+
+One implementation detail matters when interpreting these equations: Green's current design search scores the real-profile comparisons and then appends the enabled none alternative. It does not optimize information about the outside-option intercept within that search. Subsequent design checks and estimation do include the none alternative.
+
+\section{What a design diagnostic cannot tell you}
+Rank and within-task variation checks detect structural identification problems. They do not guarantee precise estimates, representative recruitment, attention, or adequate subgroup sizes. A small standard error under a misspecified model is not evidence that the model is right.
+
+Our default of 120 synthetic respondents is a runtime/teaching choice, not a sample-size recommendation. For a real study, use pilot effect sizes and plausible heterogeneity to simulate repeated studies at candidate sample sizes; assess recovery of the decision quantities, not only coefficients. Include nonresponse, exclusions, and desired subgroup comparisons in the plan. Green's example generator is not a turnkey power calculator.
+
+Reserve validation tasks when possible. Keep their responses out of estimation, then score their predicted probabilities with log loss or another prespecified proper score. Green does not automatically create a holdout-validation protocol through the commands in this book; maintain that split explicitly and prevent leakage.

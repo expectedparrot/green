@@ -1,0 +1,85 @@
+\chapter{Pooled multinomial logit}
+\section{Likelihood and estimation}
+The pooled model gives every respondent the same $\beta$. If $y_{rtj}$ is the selected-alternative indicator, its log likelihood is
+\begin{equation}
+\ell(\beta)=\sum_{r,t}\sum_{j\in C_t}y_{rtj}
+\left[x_{tj}^{\mathsf T}\beta-\log\sum_{k\in C_t}\exp(x_{tk}^{\mathsf T}\beta)\right].
+\end{equation}
+The score is $\sum_{r,t}X_t^{\mathsf T}(y_{rt}-p_{rt})$. Its negative Hessian is the information matrix from the design chapter. These equations explain why within-task contrasts matter and why an attribute that never varies cannot acquire an estimable effect by adding more copies of the same task.
+
+Green checks design identification, applies a small ridge stabilization during pooled estimation, and reports centered attribute utilities. Numerical stabilization is not a substitute for inspecting convergence, identification, or implausibly large estimates. Complete or near separation can make an unregularized optimum poorly behaved.
+
+\begin{lstlisting}
+green estimate mnl --data synthetic --name mnl
+green report partworths mnl
+green report importance mnl
+green report wtp mnl
+\end{lstlisting}
+The actual build also saves these reports and verifies their provenance. Read diagnostics and warnings alongside coefficients. A successful CLI envelope means a command completed; it does not establish population validity.
+
+\section{Interpret contrasts, not isolated numbers}
+For two otherwise identical alternatives, increasing utility by $\Delta$ multiplies their logit odds ratio by $\exp(\Delta)$. An estimated reliability contrast of .7 would imply an odds multiplier near 2, conditional on this model and comparison. It would not imply that twice as many households buy a robot: absolute probabilities depend on all alternatives, including none.
+
+Attribute importance usually normalizes within-attribute ranges:
+\begin{equation}
+R_d=\max_l\beta_{dl}-\min_l\beta_{dl},\qquad
+I_d=\frac{R_d}{\sum_hR_h}.
+\end{equation}
+Importance depends on the levels offered. Widening the price range can raise price importance without changing underlying preferences. Do not compare importance percentages across studies with different ranges as if they were invariant psychological traits.
+
+The price specification estimates a part-worth at each candidate price and interpolates between candidates. It is not the same model as imposing one linear price coefficient during estimation. The synthetic generator is linear in price, but the fitted model need not recover perfectly linear part-worths in a finite panel. The decreasing-price constraint is diagnostic-only: do not describe it as a hard monotonicity restriction or assume that violating estimates are automatically corrected.
+
+\input{04-interactions.tex}
+
+\chapter{Heterogeneity and hierarchical Bayes}
+\section{Why a pooled coefficient is not a typical household}
+Privacy-sensitive and convenience-seeking households can disagree even when their average coefficient is moderate. Fitting each household independently with only 12 tasks is unstable; pooling everyone erases differences. Hierarchical Bayes (HB) partially pools respondents while retaining respondent-level uncertainty.
+
+In Green's identified $p$-dimensional contrast space the model uses
+\begin{align}
+\beta_r\mid\mu,\Sigma&\sim N(\mu,\Sigma),\\
+\mu\mid\Sigma&\sim N(0,\Sigma/\kappa_0),\quad \kappa_0=.1,\\
+\Sigma&\sim\operatorname{IW}(\nu_0,S_0),\quad \nu_0=p+2,\quad S_0=I.
+\end{align}
+The likelihood for each respondent is the product of their task probabilities. The multivariate normal distribution captures continuous covariance in tastes; it is not identical to the two-segment generator, and a Gaussian price distribution does not guarantee that every posterior price slope is negative. Prior scale depends on the coding and utility scale. Review the statistical-methods documentation before changing or interpreting defaults.
+
+Green combines elliptical slice updates for respondent coefficients with conjugate normal--inverse-Wishart population updates.\cite{ess,murphy} Full HB retains posterior draws. Its legacy \code{--method map} path is a point-estimation alternative, not an interchangeable name for posterior sampling.
+
+\begin{lstlisting}
+green estimate hb --data synthetic --name hb
+  --chains 4 --warmup 1000 --iterations 2000 --seed 20260907
+green market simulate hb --market housekeepers
+\end{lstlisting}
+Here iterations are retained draws per chain, after warmup. Four chains with these settings retain 8,000 draws, not 2,000 total. This is a starting configuration, not a guarantee of convergence. The optional manual build uses these arguments and reports actual diagnostics.
+
+\section{Convergence and effective information}
+Inspect rank-normalized split/folded $\widehat R$ and bulk/tail effective sample sizes (ESS).\cite{vehtari} Green checks population means, covariance terms, and respondent coefficients, using $\widehat R\leq1.01$ and ESS thresholds of 400. An apparently stable population mean does not excuse badly mixed respondent parameters. Draw count is not effective sample size.
+
+If checks fail, treat posterior summaries as provisional. Review identification and model adequacy, inspect chains, and rerun with suitable warmup and retained draws under a new analysis name. Do not concatenate arbitrary runs or label a completed sampler converged. Green does not silently resume chains in this workflow.
+
+Posterior draws are stored with chain, draw, respondent, and term axes in a bound NPZ artifact. Keep its metadata and hashes: reordering respondents or terms would change the meaning of every simulated quantity. Joint draws preserve covariance that marginal interval endpoints cannot reconstruct.
+
+\section{Latent classes as another approximation}
+A finite-mixture model writes $P_{rtj}=\sum_{g=1}^G\pi_gP_{tj}(\beta_g)$, but for repeated respondent choices the mixture likelihood is $\sum_g\pi_g\prod_tP_{rt,y_{rt}}(\beta_g)$: class membership is shared across that respondent's tasks. Green's latent-class path uses an EM approach. Choose and assess candidate class counts explicitly; do not read an automatic default as a universal information-criterion selection procedure.
+
+Latent classes are fitted preference patterns. Calling one ``privacy sensitive'' requires examining its contrasts and validating the interpretation, not merely recognizing the label used by our generator. Neither classes nor HB establish that observed differences are causal effects of respondent demographics.
+
+\section{Fit household differences before looking at the answer key}
+The extended build (\code{--with-hb}) makes the distinction between invented and estimated groups concrete. It fits two latent-class models with different initial seeds:
+\begin{lstlisting}
+green estimate latent-class --data synthetic --name lc2 \
+  --classes 2 --iterations 500 --seed 20260907
+green estimate diagnose lc2
+green estimate latent-class --data synthetic --name lc2_restart \
+  --classes 2 --iterations 500 --seed 20260908
+green estimate diagnose lc2_restart
+\end{lstlisting}
+Requesting two classes is a controlled teaching comparison. It is not evidence that a human population has exactly two groups. Check convergence and compare fitted log likelihoods across the starts before examining the truth labels. The build chooses the highest-likelihood converged start if one exists; if neither converges, it retains the higher-likelihood attempt as provisional. No true segment label is supplied as a covariate or used to choose the fitted solution.
+
+Each class has its own utility coefficients and a fitted population weight. Each household has probabilities of membership, not an objectively known type. \code{class_coefficients.parquet} and \code{class_membership.parquet} inside the model directory preserve these quantities. The extended results show class weights and robot-specific contrasts, then compare highest-probability assignments with the generator labels. Class numbers can swap without changing the model; the reported agreement allows that swap.
+
+This is an in-sample recovery exercise using a known synthetic truth. It does not replace held-out choice prediction or validation on a new human sample. Recovery can be weak even if the aggregate market shares look plausible: averaging can hide household-level errors.
+
+The HB exercise uses 12 responses per household to estimate partially pooled preferences. Its recovery graphic compares the known value of avoiding a remote operator with the household's posterior mean contrast. True parameters enter only this post-fit audit. A Gaussian hierarchy is not a two-component mixture, so the recovered distribution need not reproduce the generator's two groups.
+
+\textbf{Convergence is a gate, not a formatting detail.} The extended build records four chains, 1,000 warmup iterations and 2,000 retained draws per chain. It prints the actual diagnostics and visibly marks HB summaries provisional when they fail. A failed run is an instructive result, not permission to describe its intervals as reliable. Longer or revised runs need new model names and their own diagnostics; this workflow does not resume or silently repair chains.
