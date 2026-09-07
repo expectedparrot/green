@@ -44,5 +44,8 @@ green report save --name maxdiff_decision --kind maxdiff --input maxdiff_mnl
 The pooled estimator expands each task into implied winner-loser comparisons
 and fits centered Bradley-Terry item utilities. Reports include best-minus-worst
 counts, preference shares, covariance-aware contrasts, confidence intervals,
-and asymptotic rank uncertainty. HB writes respondent-level shrunken item
-utilities; latent class writes class utilities and membership probabilities.
+and asymptotic rank uncertainty. Full HB uses a joint best–worst likelihood and
+writes respondent utilities, population covariance, posterior draws, credible
+intervals, and chain diagnostics. The old fixed-shrinkage path is available with
+`estimate hb --method map`. Latent class writes class utilities and membership
+probabilities. See `green docs show statistical-methods` before interpreting intervals.

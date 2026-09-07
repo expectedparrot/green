@@ -154,13 +154,19 @@ green data delete field_run_1 --force
 green plan estimate --data field_run_1 --method mnl --name mnl_main
 green estimate mnl --data field_run_1 --name mnl_main
 green estimate mnl --data field_run_1 --name counts --method choice-counts
-green estimate hb --data field_run_1 --name hb_main --iterations 100 --seed 42
+green estimate hb --data field_run_1 --name hb_main --chains 4 --warmup 1000 --iterations 2000 --seed 42
 green estimate latent-class --data field_run_1 --name lc_main --classes auto --covariates segment
 green estimate diagnose mnl_main
 green estimate delete mnl_main --force
 ```
 
 All estimators write `.green/models/<name>/coefficients.parquet`, `diagnostics.json`, and `meta.json`. HB also writes respondent-level coefficients and checkpoints. Latent-class also writes class coefficients and class membership.
+
+HB now defaults to full posterior sampling and saves joint inference draws. Its
+checkpoint is a status record, not resumable sampler state. Use `--method map` for
+the old fixed-shrinkage estimator. MNL supports `--bootstrap 200` for respondent
+bootstrap intervals. Read `green docs show statistical-methods` for convergence,
+RFC semantics, interval interpretation, and compatibility details.
 
 ## Reports
 

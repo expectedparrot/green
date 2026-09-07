@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..inference import add_wtp_uncertainty, load_model_payload
+
 from ..cli_core import (
     AlreadyExists,
     InvalidInput,
@@ -64,6 +66,7 @@ def report_partworths(
                 "identifiability": diagnostics.get("identifiability"),
                 "terms_omitted": [],
                 "partworths": coeffs,
+                "uncertainty": diagnostics.get("uncertainty", {"kind": "unavailable"}),
             },
             next_steps=phase_state(store)["recommended_next_steps"],
             human=opts.human,
@@ -97,6 +100,7 @@ def report_maxdiff(ctx: typer.Context, model: str) -> None:
                 "model": model,
                 "method": diagnostics.get("method"),
                 "ranking": ranking,
+                "uncertainty": diagnostics.get("uncertainty", {"kind": "unavailable"}),
                 "contrasts": diagnostics.get("contrasts", []),
                 "n_tasks": diagnostics.get("n_tasks"),
                 "n_comparisons": diagnostics.get("n_comparisons"),
@@ -125,6 +129,7 @@ def report_importance(ctx: typer.Context, model: str) -> None:
                 "identifiability": diagnostics.get("identifiability"),
                 "terms_omitted": [],
                 "importance": diagnostics.get("importance", []),
+                "uncertainty": diagnostics.get("uncertainty", {"kind": "unavailable"}),
             },
             next_steps=phase_state(store)["recommended_next_steps"],
             human=opts.human,
@@ -265,12 +270,12 @@ def report_wtp(
             "dimensions", store.state().get("dimensions", {})
         )
         resolved_price_dimension = infer_price_dimension(dimensions, price_dimension)
-        coefficients = read_artifact_json(
-            store, model_event["path"], "coefficients.parquet"
-        )["coefficients"]
+        model_payload = load_model_payload(store, model_event)
+        coefficients = model_payload["coefficients"]
         payload = calculate_wtp(
             coefficients, dimensions, resolved_price_dimension, attribute
         )
+        add_wtp_uncertainty(payload, model_payload.get("posterior"), resolved_price_dimension)
         diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
         finish(
             "green report wtp",

@@ -9,7 +9,7 @@
 experiments, including MaxDiff best/worst studies. The agent and user define attributes (e.g. brand, price,
 RAM) and their levels together; `green` builds a choice-task design,
 builds native EDSL fielding packages, imports Results back,
-fits MNL / empirical-Bayes MAP / latent-class models, and produces
+fits MNL / full hierarchical Bayes / explicit MAP / latent-class models, and produces
 part-worths, willingness-to-pay, market-share simulations, and
 sensitivity / grid optimization. Project state lives under `.green/`
 as an event log; CLI output is JSON envelopes by default. MaxDiff supports

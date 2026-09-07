@@ -92,6 +92,7 @@ from .quality import (
 
 
 from .schemas import read_table_payload, write_table_payload
+from .inference import add_wtp_uncertainty, load_model_payload, verify_model_artifacts
 
 
 from .store import Store, file_hash, sha256_bytes, utc_now, validate_name, write_json
@@ -442,6 +443,13 @@ def validate_artifact_events(store: Store) -> tuple[list[dict], list[dict]]:
             )
         if event.get("type") == "code.generated":
             warnings.extend(validate_generated_manifest(store, event))
+        if event.get("type") == "model.estimated":
+            for filename, expected_hash in payload.get("artifact_hashes", {}).items():
+                auxiliary = store.root / payload["path"] / filename
+                if not auxiliary.exists() or file_hash(auxiliary) != expected_hash:
+                    issues.append({"code": "MODEL_INFERENCE_HASH_MISMATCH", "event_seq": event["seq"],
+                                   "message": "A model coefficient or inference artifact is missing or changed.",
+                                   "path": str(auxiliary)})
     return issues, warnings
 
 
@@ -1269,7 +1277,9 @@ def require_model_event(store: Store, name: str) -> dict:
     state = store.state()
     if name not in state["models"]:
         raise NotFound("model", name)
-    return state["models"][name]
+    event = state["models"][name]
+    verify_model_artifacts(store, event)
+    return event
 
 
 def require_market_state(store: Store, name: str) -> dict:
@@ -1625,12 +1635,15 @@ def report_payload(
     model_event = require_model_event(store, input_name)
     diagnostics = read_artifact_json(store, model_event["path"], "diagnostics.json")
     provenance = {
-        "model_ref": {"name": input_name, "hash": model_event["artifact_hash"]},
+        "model_ref": {"name": input_name, "hash": model_event["artifact_hash"],
+                      "inference_hashes": model_event.get("artifact_hashes", {})},
         "data_ref": model_event.get("data_ref"),
         "design_ref": model_event.get("design_ref"),
         "coverage": diagnostics.get("coverage") or model_event.get("coverage"),
         "identifiability": diagnostics.get("identifiability"),
         "terms_omitted": [],
+        "uncertainty": diagnostics.get("uncertainty", {"kind": "unavailable"}),
+        "sampling_diagnostics": diagnostics.get("sampling_diagnostics"),
     }
     if kind == "importance":
         return {
@@ -1673,15 +1686,15 @@ def report_payload(
             "dimensions", store.state().get("dimensions", {})
         )
         price_dimension = infer_price_dimension(dimensions, None)
-        coefficients = read_artifact_json(
-            store, model_event["path"], "coefficients.parquet"
-        )["coefficients"]
+        model_payload = load_model_payload(store, model_event)
+        coefficients = model_payload["coefficients"]
         return {
             "kind": kind,
             "input": input_name,
             "attribute": attribute,
             "provenance": provenance,
-            **calculate_wtp(coefficients, dimensions, price_dimension, attribute),
+            **add_wtp_uncertainty(calculate_wtp(coefficients, dimensions, price_dimension, attribute),
+                                  model_payload.get("posterior"), price_dimension),
         }
     raise InvalidInput(
         "Report kind is not implemented.",
@@ -1751,6 +1764,13 @@ def render_report_markdown(payload: dict) -> str:
         f"Input: `{payload['input']}`",
         "",
     ]
+    uncertainty = payload.get("uncertainty") or payload.get("provenance", {}).get("uncertainty", {})
+    if uncertainty:
+        lines.extend([f"Uncertainty: {uncertainty.get('kind', 'unavailable')}. Intervals, where available, are 95% marginal intervals.", ""])
+        if uncertainty.get("converged") is False:
+            lines.extend(["WARNING: MCMC diagnostics did not pass; posterior summaries are provisional.", ""])
+        if uncertainty.get("warning"):
+            lines.extend([f"WARNING: {uncertainty['warning']}", ""])
     if payload["kind"] == "importance":
         lines.extend(["| Dimension | Importance | Range |", "|---|---:|---:|"])
         for row in payload.get("importance", []):
@@ -1808,6 +1828,11 @@ def render_report_markdown(payload: dict) -> str:
                 "```",
             ]
         )
+    interval_rows = payload.get({"partworths": "partworths", "importance": "importance", "maxdiff": "ranking", "wtp": "wtp"}.get(payload["kind"], ""), [])
+    if any(row.get("ci_lower") is not None for row in interval_rows):
+        lines.extend(["", "## Uncertainty intervals", "", "| Term | Lower | Upper | Kind |", "|---|---:|---:|---|"])
+        for row in interval_rows:
+            lines.append(f"| {row.get('dimension', '')}: {row.get('level', '')} | {fmt_number(row.get('ci_lower'))} | {fmt_number(row.get('ci_upper'))} | {row.get('interval_kind', 'asymptotic')} |")
     lines.append("")
     return "\n".join(lines)
 
@@ -1821,13 +1846,16 @@ def render_report_svg(payload: dict) -> str:
                 "label": row.get("item_label") or row["level"],
                 "value": float(row["estimate"]),
                 "se": float(row.get("standard_error") or 0),
+                "lower": row.get("ci_lower"), "upper": row.get("ci_upper"),
             }
             for row in payload.get("ranking", [])
         ]
-        title = "MaxDiff utilities with 95% confidence intervals"
+        interval_label = "credible" if any(row.get("interval_kind") == "credible" for row in payload.get("ranking", [])) else "confidence"
+        title = f"MaxDiff utilities with 95% {interval_label} intervals" if any(row.get("ci_lower") is not None for row in payload.get("ranking", [])) else "MaxDiff utilities (point estimates)"
     elif payload["kind"] == "importance":
         rows = [
-            {"label": row["dimension"], "value": float(row["importance"]), "se": 0.0}
+            {"label": row["dimension"], "value": float(row["importance"]), "se": 0.0,
+             "lower": row.get("ci_lower"), "upper": row.get("ci_upper")}
             for row in payload.get("importance", [])
         ]
         title = "Relative attribute importance"
@@ -1837,6 +1865,7 @@ def render_report_svg(payload: dict) -> str:
                 "label": f"{row['dimension']}: {row['level']}",
                 "value": float(row["estimate"]),
                 "se": float(row.get("standard_error") or 0),
+                "lower": row.get("ci_lower"), "upper": row.get("ci_upper"),
             }
             for row in payload.get("partworths", [])
             if not row.get("interaction")
@@ -1848,6 +1877,7 @@ def render_report_svg(payload: dict) -> str:
                 "label": f"{row['dimension']}: {row['level']}",
                 "value": float(row["wtp"]),
                 "se": 0.0,
+                "lower": row.get("ci_lower"), "upper": row.get("ci_upper"),
             }
             for row in payload.get("wtp", [])
         ]
@@ -1890,8 +1920,11 @@ def render_report_svg(payload: dict) -> str:
         title = "TURF reach"
     width, left, right, top, row_height = 900, 300, 40, 64, 42
     height = top + max(1, len(rows)) * row_height + 58
-    lows = [row["value"] - 1.96 * row["se"] for row in rows] + [0.0]
-    highs = [row["value"] + 1.96 * row["se"] for row in rows] + [0.0]
+    for row in rows:
+        row["lower"] = row.get("lower") if row.get("lower") is not None else row["value"] - 1.96 * row["se"]
+        row["upper"] = row.get("upper") if row.get("upper") is not None else row["value"] + 1.96 * row["se"]
+    lows = [min(row["lower"], row["value"]) for row in rows] + [0.0]
+    highs = [max(row["upper"], row["value"]) for row in rows] + [0.0]
     low, high = min(lows), max(highs)
     padding = max((high - low) * 0.08, 0.05)
     low, high = low - padding, high + padding
@@ -1907,8 +1940,8 @@ def render_report_svg(payload: dict) -> str:
     for index, row in enumerate(rows):
         y = top + index * row_height
         lo, hi, point = (
-            xpos(row["value"] - 1.96 * row["se"]),
-            xpos(row["value"] + 1.96 * row["se"]),
+            xpos(row["lower"]),
+            xpos(row["upper"]),
             xpos(row["value"]),
         )
         pieces.extend(
@@ -2007,6 +2040,14 @@ def render_van_westendorp_svg(payload: dict) -> str:
 
 def render_report_html(payload: dict, svg: str) -> str:
     provenance = html.escape(json.dumps(payload.get("provenance", {}), indent=2))
+    uncertainty = payload.get("uncertainty") or payload.get("provenance", {}).get("uncertainty", {})
+    if uncertainty:
+        notice = f"Uncertainty: {uncertainty.get('kind', 'unavailable')}; available intervals are 95% marginal intervals."
+        if uncertainty.get("converged") is False:
+            notice += " WARNING: MCMC diagnostics did not pass; posterior summaries are provisional."
+        if uncertainty.get("warning"):
+            notice += " " + uncertainty["warning"]
+        svg = f"<p>{html.escape(notice)}</p>" + svg
     return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>green {html.escape(payload["kind"])} report</title><style>body{{max-width:960px;margin:40px auto;padding:0 24px;color:#1b211d;font:16px/1.6 system-ui,sans-serif}}h1{{font-family:Georgia,serif;color:#36794e}}svg{{max-width:100%;height:auto}}details{{margin-top:28px}}pre{{overflow:auto;background:#edf6f0;padding:16px}}</style></head><body><h1>green {html.escape(payload["kind"])} report</h1><p>Model: <code>{html.escape(payload["input"])}</code></p>{svg}<details><summary>Provenance</summary><pre>{provenance}</pre></details></body></html>\n'
 
 

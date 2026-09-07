@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from ..analysis import fit_map, fit_maxdiff_map
+from ..inference import save_inference
+
 from ..cli_core import (
     AlreadyExists,
     InvalidInput,
-    NotFound,
     Path,
     ValidationFailed,
     constraint_diagnostics,
@@ -22,7 +24,6 @@ from ..cli_core import (
     fit_maxdiff_latent_class,
     fit_maxdiff_mnl,
     fit_mnl,
-    json,
     phase_state,
     progress,
     read_artifact_json,
@@ -48,6 +49,12 @@ def estimate_mnl(
     name: str = typer.Option(..., "--name"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     method: str = typer.Option("mle", "--method"),
+    bootstrap: int = typer.Option(
+        0,
+        "--bootstrap",
+        help="Respondent bootstrap replicates; 0 disables, 200+ recommended.",
+    ),
+    seed: int = typer.Option(1, "--seed"),
     missing_choice_policy: str | None = typer.Option(None, "--missing-choice-policy"),
 ) -> None:
     opts = ctx_opts(ctx)
@@ -58,6 +65,12 @@ def estimate_mnl(
             raise InvalidInput(
                 "MNL method must be mle or choice-counts.", {"method": method}
             )
+        if bootstrap != 0 and bootstrap < 20:
+            raise InvalidInput(
+                "Use zero or at least 20 bootstrap replicates (200+ recommended).", {}
+            )
+        if seed < 0:
+            raise InvalidInput("Seed must be nonnegative.", {})
         state = store.state()
         if name in state["models"]:
             raise AlreadyExists("model", name)
@@ -78,6 +91,11 @@ def estimate_mnl(
             store, data_event["path"], "responses.parquet"
         )
         is_maxdiff = store.project()["study_type"] == "maxdiff"
+        if bootstrap and (is_maxdiff or method != "mle"):
+            raise InvalidInput(
+                "Bootstrap is currently supported for conjoint MNL MLE; use HB for MaxDiff posterior intervals.",
+                {},
+            )
         if is_maxdiff:
             responses_payload, coverage = estimation_responses(
                 store, data_event, responses_payload, missing_choice_policy
@@ -105,6 +123,8 @@ def estimate_mnl(
                     design_payload,
                     responses_payload,
                     current_state.get("interactions", {}),
+                    bootstrap=bootstrap,
+                    seed=seed,
                 )
                 if method == "mle"
                 else estimate_choice_counts(
@@ -143,6 +163,10 @@ def estimate_mnl(
             schema="choice-counts-coefficients-v1",
             row_key="coefficients",
         )
+        artifact_hashes = save_inference(abs_dir, analysis)
+        artifact_hashes["coefficients.parquet"] = file_hash(
+            abs_dir / "coefficients.parquet"
+        )
         constraints = current_state.get("constraints", {})
         constraint_checks = (
             []
@@ -172,6 +196,7 @@ def estimate_mnl(
             "covariance": analysis.get("covariance"),
             "n_comparisons": analysis.get("n_comparisons"),
             "importance": analysis["importance"],
+            "uncertainty": analysis.get("uncertainty", {"kind": "unavailable"}),
             "constraints": constraint_checks,
             "interactions": sorted(
                 current_state.get("interactions", {}).values(),
@@ -182,6 +207,7 @@ def estimate_mnl(
             "identifiability": identifiability,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
+        artifact_hashes["diagnostics.json"] = file_hash(abs_dir / "diagnostics.json")
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
         meta = {
             "name": name,
@@ -191,6 +217,7 @@ def estimate_mnl(
             "design_ref": design_ref,
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
+            "artifact_hashes": artifact_hashes,
             "path": str(rel_dir),
             "coverage": coverage,
         }
@@ -203,12 +230,15 @@ def estimate_mnl(
                 "method": analysis["method"],
                 "params": {
                     "method": method,
+                    "bootstrap": bootstrap,
+                    "seed": seed,
                     "missing_choice_policy": coverage["missing_choice_policy"],
                 },
                 "data_ref": meta["data_ref"],
                 "design_ref": design_ref,
                 "coverage": coverage,
                 "artifact_hash": artifact_hash,
+                "artifact_hashes": artifact_hashes,
                 "path": str(rel_dir),
             },
         )
@@ -232,6 +262,11 @@ def estimate_hb(
     data: str = typer.Option(..., "--data"),
     name: str = typer.Option(..., "--name"),
     iterations: int = typer.Option(1000, "--iterations"),
+    warmup: int = typer.Option(500, "--warmup"),
+    chains: int = typer.Option(4, "--chains"),
+    method: str = typer.Option(
+        "mcmc", "--method", help="mcmc for full HB; map for legacy fixed shrinkage."
+    ),
     seed: int = typer.Option(1, "--seed"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     resume: bool = typer.Option(False, "--resume"),
@@ -242,6 +277,24 @@ def estimate_hb(
         store = store_from_ctx(ctx)
         is_maxdiff = store.project()["study_type"] == "maxdiff"
         validate_name(name, "model")
+        if method not in {"mcmc", "map"}:
+            raise InvalidInput("HB method must be mcmc or map.", {"method": method})
+        if warmup < 0 or chains < 2:
+            raise InvalidInput(
+                "Warmup must be nonnegative and chains at least two.", {}
+            )
+        if seed < 0:
+            raise InvalidInput("Seed must be nonnegative.", {})
+        if resume:
+            raise InvalidInput(
+                "Sampler resume is not supported; use a new model name for a fresh run.",
+                {},
+            )
+        method_name = (
+            ("maxdiff-hb-mcmc" if is_maxdiff else "hb-mcmc")
+            if method == "mcmc"
+            else ("maxdiff-map" if is_maxdiff else "respondent-map")
+        )
         if iterations < 1:
             raise InvalidInput(
                 "Iterations must be positive.", {"iterations": iterations}
@@ -288,12 +341,14 @@ def estimate_hb(
                 store.root,
                 {
                     "dry_run": True,
-                    "method": "hb-map",
+                    "method": method_name,
                     "would_create": name,
                     "summary": {
                         "n_response_rows": len(responses_payload.get("responses", [])),
                         "n_respondents": len(respondents),
                         "iterations": iterations,
+                        "warmup": warmup,
+                        "chains": chains,
                         "seed": seed,
                         "checkpoint_path": str(
                             Path(".green") / "models" / name / "checkpoint.json"
@@ -306,16 +361,18 @@ def estimate_hb(
                 human=opts.human,
             )
             return
-        if resume and not checkpoint_path.exists():
-            raise NotFound("checkpoint", str(checkpoint_path.relative_to(store.root)))
-        checkpoint = {}
-        if resume and checkpoint_path.exists():
-            checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        if checkpoint_path.parent.exists():
+            raise InvalidInput(
+                "This model directory already exists, possibly from an interrupted fit; use a new name.",
+                {"name": name},
+            )
         progress(
             opts,
             "green estimate hb",
             "start",
-            "Fitting HB MAP estimator.",
+            "Fitting hierarchical posterior."
+            if method == "mcmc"
+            else "Fitting fixed-shrinkage MAP estimates.",
             data=data,
             name=name,
             iterations=iterations,
@@ -328,28 +385,33 @@ def estimate_hb(
             abs_dir / "checkpoint.json",
             {
                 "name": name,
-                "method": "hb-map",
+                "method": method_name,
                 "data": data,
                 "seed": seed,
                 "requested_iterations": iterations,
-                "completed_iterations": int(checkpoint.get("completed_iterations", 0)),
+                "completed_iterations": 0,
                 "status": "running",
-                "resumed_from": checkpoint or None,
+                "resume_supported": False,
                 "updated_at": utc_now(),
             },
         )
         current_state = store.state()
-        analysis = (
-            fit_maxdiff_hb(
-                design_payload, responses_payload, seed=seed, iterations=iterations
-            )
+        fit_options = {"seed": seed, "iterations": iterations}
+        if method == "mcmc":
+            fit_options.update(warmup=warmup, chains=chains)
+        estimator = (
+            (fit_maxdiff_hb if method == "mcmc" else fit_maxdiff_map)
             if is_maxdiff
-            else fit_hb(
+            else (fit_hb if method == "mcmc" else fit_map)
+        )
+        analysis = (
+            estimator(design_payload, responses_payload, **fit_options)
+            if is_maxdiff
+            else estimator(
                 design_payload,
                 responses_payload,
                 current_state.get("interactions", {}),
-                seed=seed,
-                iterations=iterations,
+                **fit_options,
             )
         )
         progress(
@@ -375,6 +437,16 @@ def estimate_hb(
             schema="respondent-coefficients-v1",
             row_key="respondent_coefficients",
         )
+        artifact_hashes = save_inference(abs_dir, analysis)
+        artifact_hashes.update(
+            {
+                filename: file_hash(abs_dir / filename)
+                for filename in (
+                    "coefficients.parquet",
+                    "respondent_coefficients.parquet",
+                )
+            }
+        )
         constraints = current_state.get("constraints", {})
         constraint_checks = (
             []
@@ -387,9 +459,9 @@ def estimate_hb(
         )
         diagnostics = {
             "method": analysis["method"],
-            "note": "Empirical-Bayes MaxDiff MAP: respondent item utilities are shrunk toward pooled Bradley-Terry utilities."
-            if is_maxdiff
-            else "Empirical-Bayes HB MAP estimator: respondent utilities are shrunk toward pooled MNL utilities.",
+            "note": "NIW hierarchical posterior with elliptical-slice respondent updates; inspect chain diagnostics."
+            if method == "mcmc"
+            else "Fixed-shrinkage respondent MAP, not full HB; no posterior uncertainty.",
             "n_response_rows": analysis["n_response_rows"],
             "n_tasks": analysis["n_tasks"],
             "n_respondents": analysis["n_respondents"],
@@ -398,8 +470,14 @@ def estimate_hb(
             "log_likelihood": analysis.get("log_likelihood"),
             "converged": analysis.get("converged"),
             "respondent_models_converged": analysis.get("respondent_models_converged"),
-            "posterior_sd_mean": analysis.get("posterior_sd_mean"),
+            "respondent_sd_mean": analysis.get("respondent_sd_mean"),
             "posterior_draws_recorded": analysis.get("posterior_draws_recorded"),
+            "sampling_diagnostics": analysis.get("sampling_diagnostics"),
+            "prior": analysis.get("prior"),
+            "likelihood": analysis.get("likelihood", "multinomial-logit"),
+            "warmup": warmup if method == "mcmc" else None,
+            "chains": chains if method == "mcmc" else None,
+            "uncertainty": analysis.get("uncertainty", {"kind": "unavailable"}),
             "importance": analysis["importance"],
             "ranking": analysis.get("ranking"),
             "constraints": constraint_checks,
@@ -413,18 +491,20 @@ def estimate_hb(
             "identifiability": identifiability,
         }
         write_json(abs_dir / "diagnostics.json", diagnostics)
+        artifact_hashes["diagnostics.json"] = file_hash(abs_dir / "diagnostics.json")
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
         write_json(
             abs_dir / "checkpoint.json",
             {
                 "name": name,
-                "method": "hb-map",
+                "method": method_name,
                 "data": data,
                 "seed": seed,
                 "requested_iterations": iterations,
                 "completed_iterations": iterations,
                 "status": "complete",
                 "artifact_hash": artifact_hash,
+                "artifact_hashes": artifact_hashes,
                 "updated_at": utc_now(),
             },
         )
@@ -437,6 +517,7 @@ def estimate_hb(
             "seed": seed,
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
+            "artifact_hashes": artifact_hashes,
             "path": str(rel_dir),
             "coverage": coverage,
         }
@@ -451,6 +532,9 @@ def estimate_hb(
                     "iterations": iterations,
                     "seed": seed,
                     "resume": resume,
+                    "warmup": warmup,
+                    "chains": chains,
+                    "estimator": method,
                     "missing_choice_policy": coverage["missing_choice_policy"],
                 },
                 "data_ref": meta["data_ref"],
@@ -458,6 +542,7 @@ def estimate_hb(
                 "coverage": coverage,
                 "seed": seed,
                 "artifact_hash": artifact_hash,
+                "artifact_hashes": artifact_hashes,
                 "path": str(rel_dir),
             },
         )
@@ -474,6 +559,16 @@ def estimate_hb(
             "green estimate hb",
             store.root,
             {"model": meta, "diagnostics": diagnostics},
+            warnings=(
+                [
+                    {
+                        "code": "MCMC_NOT_CONVERGED",
+                        "message": "Chain diagnostics did not pass; posterior summaries are provisional. Increase warmup/draws and inspect diagnose.",
+                    }
+                ]
+                if method == "mcmc" and not analysis["converged"]
+                else []
+            ),
             artifacts={
                 "model": str(abs_dir),
                 "checkpoint": str(abs_dir / "checkpoint.json"),
@@ -683,7 +778,16 @@ def estimate_latent_class(
             "coverage": coverage,
             "identifiability": identifiability,
         }
+        artifact_hashes = {
+            filename: file_hash(abs_dir / filename)
+            for filename in (
+                "coefficients.parquet",
+                "class_coefficients.parquet",
+                "class_membership.parquet",
+            )
+        }
         write_json(abs_dir / "diagnostics.json", diagnostics)
+        artifact_hashes["diagnostics.json"] = file_hash(abs_dir / "diagnostics.json")
         artifact_hash = file_hash(abs_dir / "coefficients.parquet")
         meta = {
             "name": name,
@@ -694,6 +798,7 @@ def estimate_latent_class(
             "seed": seed,
             "created_at": utc_now(),
             "artifact_hash": artifact_hash,
+            "artifact_hashes": artifact_hashes,
             "path": str(rel_dir),
             "coverage": coverage,
         }
@@ -716,6 +821,7 @@ def estimate_latent_class(
                 "coverage": coverage,
                 "seed": seed,
                 "artifact_hash": artifact_hash,
+                "artifact_hashes": artifact_hashes,
                 "path": str(rel_dir),
             },
         )

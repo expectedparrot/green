@@ -93,7 +93,7 @@ The imported data includes normalized CBC response rows and any agent traits fro
 
 ```bash
 green estimate mnl --data field_run_1 --name mnl_main
-green estimate hb --data field_run_1 --name hb_main --iterations 100 --seed 42
+green estimate hb --data field_run_1 --name hb_main --chains 4 --warmup 1000 --iterations 2000 --seed 42
 green estimate latent-class --data field_run_1 --name lc_main --classes auto --covariates segment --seed 42
 
 green estimate diagnose mnl_main

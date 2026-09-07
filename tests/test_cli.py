@@ -944,7 +944,7 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
     diagnostic_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "mnl", "--data", "field_run_1", "--name", "mnl_counts", "--method", "choice-counts", "--dry-run"]))
     assert diagnostic_dry_run["data"]["method"] == "choice-counts"
     hb_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run_1", "--name", "hb_main", "--iterations", "25", "--seed", "7", "--dry-run"]))
-    assert hb_dry_run["data"]["method"] == "hb-map"
+    assert hb_dry_run["data"]["method"] == "hb-mcmc"
     assert hb_dry_run["data"]["summary"]["checkpoint_path"].endswith("checkpoint.json")
     lc_dry_run = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "latent-class", "--data", "field_run_1", "--name", "lc_main", "--classes", "auto", "--covariates", "segment", "--iterations", "5", "--seed", "7", "--dry-run"]))
     assert lc_dry_run["data"]["method"] == "latent-class-mnl"
@@ -955,7 +955,8 @@ def test_generic_conjoint_codegen_and_import_flow(tmp_path):
     assert model["data"]["diagnostics"]["log_likelihood"] is not None
     assert (project / ".green" / "models" / "mnl_main" / "coefficients.parquet").exists()
     hb_model = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run_1", "--name", "hb_main", "--iterations", "25", "--seed", "7"]))
-    assert hb_model["data"]["model"]["method"] == "hb-map"
+    assert hb_model["data"]["model"]["method"] == "hb-mcmc"
+    assert hb_model["data"]["diagnostics"]["posterior_draws_recorded"] == 100
     assert hb_model["data"]["diagnostics"]["n_respondents"] == 2
     assert (project / ".green" / "models" / "hb_main" / "checkpoint.json").exists()
     assert (project / ".green" / "models" / "hb_main" / "respondent_coefficients.parquet").exists()
@@ -1286,7 +1287,8 @@ def test_maxdiff_native_ep_vertical_slice(tmp_path):
     assert len(report["data"]["contrasts"]) == 10
     assert all(0 <= row["probability_left_higher"] <= 1 for row in report["data"]["contrasts"])
     hb = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "hb", "--data", "field_run", "--name", "maxdiff_hb", "--iterations", "5", "--seed", "3"]))
-    assert hb["data"]["model"]["method"] == "maxdiff-hb-map"
+    assert hb["data"]["model"]["method"] == "maxdiff-hb-mcmc"
+    assert hb["data"]["diagnostics"]["posterior_draws_recorded"] == 20
     assert hb["data"]["diagnostics"]["n_respondents"] == 2
     classes = payload(runner.invoke(app, ["--project-dir", str(project), "estimate", "latent-class", "--data", "field_run", "--name", "maxdiff_classes", "--classes", "2", "--iterations", "10", "--seed", "3"]))
     assert classes["data"]["model"]["method"] == "maxdiff-latent-class"

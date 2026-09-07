@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..inference import load_model_payload
+
 from ..cli_core import (
     AlreadyExists,
     InvalidInput,
@@ -263,6 +265,9 @@ def market_simulate(
     rule: str = typer.Option("share", "--rule"),
     draws: int | None = typer.Option(None, "--draws"),
     seed: int | None = typer.Option(None, "--seed"),
+    attribute_scale: float = typer.Option(1.0, "--attribute-scale"),
+    product_scale: float = typer.Option(0.0, "--product-scale"),
+    uncertainty_draws: int = typer.Option(200, "--uncertainty-draws"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -277,15 +282,17 @@ def market_simulate(
         store = store_from_ctx(ctx)
         model_event = require_model_event(store, model)
         market_state = require_market_state(store, market)
-        coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")
-        dimensions = store.state().get("dimensions", {})
+        coeffs = load_model_payload(store, model_event)
+        dimensions = model_event.get("definition", {}).get("dimensions", store.state().get("dimensions", {}))
         result = simulate_market(
-            coeffs, market_state, rule, draws=draws, seed=seed, dimensions=dimensions
+            coeffs, market_state, rule, draws=draws, seed=seed, dimensions=dimensions,
+            attribute_scale=attribute_scale, product_scale=product_scale, uncertainty_draws=uncertainty_draws,
         )
         finish(
             "green market simulate",
             store.root,
             {"model": model, "simulation": result},
+            warnings=[{"code": "INFERENCE_WARNING", "message": message} for message in result.get("warnings", [])],
             next_steps=phase_state(store)["recommended_next_steps"],
             human=opts.human,
         )
@@ -302,6 +309,11 @@ def market_sensitivity(
     range_: str | None = typer.Option(None, "--range"),
     values: str | None = typer.Option(None, "--values"),
     rule: str = typer.Option("share", "--rule"),
+    draws: int = typer.Option(1000, "--draws"),
+    seed: int = typer.Option(0, "--seed"),
+    attribute_scale: float = typer.Option(1.0, "--attribute-scale"),
+    product_scale: float = typer.Option(0.0, "--product-scale"),
+    uncertainty_draws: int = typer.Option(200, "--uncertainty-draws"),
 ) -> None:
     opts = ctx_opts(ctx)
     try:
@@ -317,8 +329,9 @@ def market_sensitivity(
         market_state = require_market_state(store, market)
         if product not in market_state["products"]:
             raise NotFound("product", product)
+        dimensions = model_event.get("definition", {}).get("dimensions", store.state().get("dimensions", {}))
         values_to_try = sensitivity_values(
-            store.state().get("dimensions", {}), attribute, range_, values
+            dimensions, attribute, range_, values
         )
         if not values_to_try:
             raise ValidationFailed(
@@ -326,14 +339,14 @@ def market_sensitivity(
                 {"attribute": attribute},
                 "Pass --values or --range.",
             )
-        coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")
-        dimensions = store.state().get("dimensions", {})
+        coeffs = load_model_payload(store, model_event)
+        dimensions = model_event.get("definition", {}).get("dimensions", store.state().get("dimensions", {}))
         rows = []
         baseline = simulate_market(
             coeffs,
             market_state,
-            "share" if rule == "rfc" else rule,
-            dimensions=dimensions,
+            rule, draws=draws, seed=seed, attribute_scale=attribute_scale, product_scale=product_scale,
+            dimensions=dimensions, uncertainty_draws=uncertainty_draws,
         )
         baseline_product = next(
             (row for row in baseline.get("products", []) if row["product"] == product),
@@ -346,8 +359,8 @@ def market_sensitivity(
             simulation = simulate_market(
                 coeffs,
                 varied_market,
-                "share" if rule == "rfc" else rule,
-                dimensions=dimensions,
+                rule, draws=draws, seed=seed, attribute_scale=attribute_scale, product_scale=product_scale,
+                dimensions=dimensions, uncertainty_draws=uncertainty_draws,
             )
             product_row = next(
                 (
@@ -417,6 +430,7 @@ def market_optimize(
         state = store.state()
         dimensions = state.get("dimensions", {})
         model_event = require_model_event(store, model)
+        dimensions = model_event.get("definition", {}).get("dimensions", dimensions)
         market_state = require_market_state(store, market)
         if product not in market_state["products"]:
             raise NotFound("product", product)
@@ -453,7 +467,7 @@ def market_optimize(
         price_dimension = (
             infer_price_dimension(dimensions, None) if maximize == "revenue" else None
         )
-        coeffs = read_artifact_json(store, model_event["path"], "coefficients.parquet")
+        coeffs = load_model_payload(store, model_event)
         baseline = simulate_market(coeffs, market_state, "share", dimensions=dimensions)
         baseline_row = product_row_from_simulation(baseline, product)
         candidates = []

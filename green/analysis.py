@@ -137,7 +137,7 @@ def _rank_item_utilities(item_ids: list[str], labels: dict[str, str], estimates:
     return ranking
 
 
-def fit_maxdiff_hb(design_payload: dict, responses_payload: dict, seed: int = 1, iterations: int = 1000) -> dict[str, Any]:
+def fit_maxdiff_map(design_payload: dict, responses_payload: dict, seed: int = 1, iterations: int = 1000) -> dict[str, Any]:
     labels = {str(row["item_id"]): str(row.get("item_label") or row["item_id"]) for row in design_payload.get("rows", [])}
     item_ids = sorted(labels)
     by_respondent, n_tasks = _maxdiff_comparisons(responses_payload)
@@ -155,7 +155,56 @@ def fit_maxdiff_hb(design_payload: dict, responses_payload: dict, seed: int = 1,
     matrix = np.vstack(respondent_vectors)
     mean = matrix.mean(axis=0); se = matrix.std(axis=0, ddof=1) / math.sqrt(len(matrix)) if len(matrix) > 1 else np.zeros(len(item_ids))
     ranking = _rank_item_utilities(item_ids, labels, mean, se)
-    return {"method": "maxdiff-hb-map", "coefficients": ranking, "ranking": ranking, "respondent_coefficients": respondent_rows, "importance": [], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": n_tasks, "n_respondents": len(by_respondent), "log_likelihood": float(-pooled_result.fun), "converged": converged == len(by_respondent), "respondent_models_converged": converged, "posterior_sd_mean": float(matrix.std(axis=0).mean()), "posterior_draws_recorded": 0}
+    for row in ranking:
+        row.update(standard_error=None, ci_lower=None, ci_upper=None)
+    return {"method": "maxdiff-map", "coefficients": ranking, "ranking": ranking, "respondent_coefficients": respondent_rows, "importance": [], "n_response_rows": len(responses_payload.get("responses", [])), "n_tasks": n_tasks, "n_respondents": len(by_respondent), "log_likelihood": float(-pooled_result.fun), "converged": converged == len(by_respondent), "respondent_models_converged": converged, "respondent_sd_mean": float(matrix.std(axis=0).mean()), "posterior_draws_recorded": 0}
+
+
+def fit_maxdiff_hb(design_payload: dict, responses_payload: dict, seed: int = 1, iterations: int = 1000, *, warmup: int = 500, chains: int = 4) -> dict[str, Any]:
+    """Full HB with the joint best-worst (ordered-pair multinomial) likelihood."""
+    from .hb import fit_hierarchical
+
+    labels = {str(row["item_id"]): str(row.get("item_label") or row["item_id"]) for row in design_payload.get("rows", [])}
+    ids = sorted(labels)
+    index = {item: i for i, item in enumerate(ids)}
+    grouped = defaultdict(list)
+    for row in responses_payload.get("responses", []):
+        grouped[(str(row["respondent_id"]), int(row["version"]), int(row["task_id"]))].append(row)
+    x_tasks, y_tasks, respondents = [], [], []
+    for (rid, _, _), rows in grouped.items():
+        best = [str(row["item_id"]) for row in rows if row.get("best") is True]
+        worst = [str(row["item_id"]) for row in rows if row.get("worst") is True]
+        if len(best) != 1 or len(worst) != 1 or best == worst:
+            raise ValueError("Each MaxDiff task must have distinct best and worst choices.")
+        pairs = list(itertools.permutations([str(row["item_id"]) for row in rows], 2))
+        x = np.zeros((len(pairs), len(ids)))
+        for i, (left, right) in enumerate(pairs):
+            x[i, index[left]], x[i, index[right]] = 1, -1
+        x_tasks.append(x)
+        y_tasks.append(pairs.index((best[0], worst[0])))
+        respondents.append(rid)
+    result = fit_hierarchical({"terms": [{"dimension": "item", "level": item, "interaction": False} for item in ids],
+                               "dimensions": ["item"], "x_tasks": x_tasks, "y_tasks": y_tasks,
+                               "respondent_ids": respondents, "n_response_rows": len(responses_payload.get("responses", []))},
+                              seed=seed, iterations=iterations, warmup=warmup, chains=chains, method="maxdiff-hb-mcmc")
+    ranking = sorted(result["coefficients"], key=lambda row: -row["estimate"])
+    utility_draws = result["posterior"]["respondent_draws"]
+    share_draws = np.exp(utility_draws - utility_draws.max(axis=-1, keepdims=True))
+    share_draws /= share_draws.sum(axis=-1, keepdims=True)
+    share_draws = share_draws.mean(axis=2)
+    aggregate_draws = utility_draws.mean(axis=2)
+    rank_draws = np.argsort(np.argsort(-aggregate_draws, axis=-1), axis=-1) + 1
+    for rank, row in enumerate(ranking, 1):
+        i = index[row["level"]]
+        shown = [r for r in responses_payload["responses"] if str(r["item_id"]) == row["level"]]
+        ranks = rank_draws[..., i]
+        row.update(rank=rank, item_label=labels[row["level"]], preference_share=float(share_draws[..., i].mean()),
+                   preference_share_interval=np.quantile(share_draws[..., i], [.025, .975]).tolist(),
+                   mean_rank=float(ranks.mean()), rank_interval=np.quantile(ranks, [.025, .975], method="nearest").astype(int).tolist(),
+                   probability_best=float(np.mean(ranks == 1)), shown=len(shown),
+                   best_minus_worst=sum(int(r.get("best") is True) - int(r.get("worst") is True) for r in shown))
+    result.update(ranking=ranking, importance=[], likelihood="joint-best-worst-multinomial")
+    return result
 
 
 def fit_maxdiff_latent_class(design_payload: dict, responses_payload: dict, classes: int | str = "auto", seed: int = 1, iterations: int = 100) -> dict[str, Any]:
@@ -464,7 +513,10 @@ def coefficients_from_beta(terms: list[dict], beta: np.ndarray, include_none_sta
     return sorted(coefficients, key=lambda item: (item["dimension"], item["level"])), sorted(importance, key=lambda item: item["importance"], reverse=True)
 
 
-def fit_mnl(design_payload: dict, responses_payload: dict, interactions: dict | None = None, ridge: float = 1e-6) -> dict[str, Any]:
+def fit_mnl(design_payload: dict, responses_payload: dict, interactions: dict | None = None, ridge: float = 1e-6,
+            *, bootstrap: int = 0, seed: int = 1) -> dict[str, Any]:
+    if bootstrap != 0 and bootstrap < 20:
+        raise ValueError("Use zero or at least 20 respondent bootstrap replicates (200+ recommended).")
     dataset = choice_feature_dataset(design_payload, responses_payload, interactions)
     dimensions = dataset["dimensions"]
     terms = dataset["terms"]
@@ -477,7 +529,7 @@ def fit_mnl(design_payload: dict, responses_payload: dict, interactions: dict | 
     result = optimize_choice_model(x_tasks, y_tasks, len(terms), ridge=ridge)
     coefficients, importance = coefficients_from_beta(terms, result.x)
 
-    return {
+    analysis = {
         "method": "mnl-mle",
         "n_response_rows": dataset["n_response_rows"],
         "n_tasks": len(x_tasks),
@@ -488,9 +540,35 @@ def fit_mnl(design_payload: dict, responses_payload: dict, interactions: dict | 
         "converged": bool(result.success),
         "optimizer_message": str(result.message),
     }
+    if bootstrap:
+        groups = defaultdict(list)
+        for i, rid in enumerate(dataset["respondent_ids"]):
+            groups[rid].append(i)
+        ids = sorted(groups)
+        if len(ids) < 2:
+            raise ValueError("Respondent bootstrap requires at least two respondents.")
+        rng = np.random.default_rng(seed)
+        samples = []
+        for _ in range(bootstrap):
+            indexes = [i for rid in rng.choice(ids, size=len(ids), replace=True) for i in groups[rid]]
+            fitted = optimize_choice_model([x_tasks[i] for i in indexes], [y_tasks[i] for i in indexes], len(terms), ridge=ridge)
+            if not fitted.success or not np.isfinite(fitted.x).all():
+                raise ValueError("A respondent bootstrap fit failed; no partial interval was produced.")
+            rows, _ = coefficients_from_beta(terms, fitted.x)
+            samples.append([row["estimate"] for row in rows])
+        samples = np.asarray(samples)
+        for i, row in enumerate(coefficients):
+            row.update(standard_error=float(samples[:, i].std(ddof=1)),
+                       ci_lower=float(np.quantile(samples[:, i], .025)), ci_upper=float(np.quantile(samples[:, i], .975)),
+                       interval_kind="bootstrap-percentile", interval_level=.95)
+        analysis["posterior"] = {"kind": "respondent-bootstrap", "terms": coefficients,
+                                  "respondent_ids": [], "respondent_draws": samples[None, :, None, :]}
+        analysis["uncertainty"] = {"kind": "respondent-bootstrap", "replicates": bootstrap, "seed": seed,
+                                   "level": .95, "resampling_unit": "respondent"}
+    return analysis
 
 
-def fit_hb(
+def fit_map(
     design_payload: dict,
     responses_payload: dict,
     interactions: dict | None = None,
@@ -533,10 +611,9 @@ def fit_hb(
 
     aggregate_beta = np.mean(np.vstack(respondent_betas), axis=0) if respondent_betas else pooled_result.x
     coefficients, importance = coefficients_from_beta(terms, aggregate_beta)
-    rng = np.random.default_rng(seed)
     posterior_sd = np.std(np.vstack(respondent_betas), axis=0).tolist() if len(respondent_betas) > 1 else [0.0 for _ in terms]
     return {
-        "method": "hb-map",
+        "method": "respondent-map",
         "n_response_rows": dataset["n_response_rows"],
         "n_tasks": len(x_tasks),
         "n_respondents": len(respondent_tasks),
@@ -547,12 +624,19 @@ def fit_hb(
         "log_likelihood": -float(pooled_result.fun),
         "converged": converged_count == len(respondent_tasks),
         "respondent_models_converged": converged_count,
-        "posterior_sd_mean": float(np.mean(posterior_sd)) if posterior_sd else 0.0,
+        "respondent_sd_mean": float(np.mean(posterior_sd)) if posterior_sd else 0.0,
         "seed": seed,
         "iterations": iterations,
         "posterior_draws_recorded": 0,
-        "draw_checksum": float(rng.normal(0, 1)),
     }
+
+
+def fit_hb(design_payload: dict, responses_payload: dict, interactions: dict | None = None,
+           seed: int = 1, iterations: int = 1000, *, warmup: int = 500, chains: int = 4) -> dict[str, Any]:
+    from .hb import fit_hierarchical
+
+    return fit_hierarchical(choice_feature_dataset(design_payload, responses_payload, interactions),
+                            seed=seed, iterations=iterations, warmup=warmup, chains=chains)
 
 
 def fit_latent_class(
@@ -824,55 +908,7 @@ def _resolve_interaction(resolver: dict, dim_chain: str, product_values: dict) -
     return _interpolate_levels(sub_pairs, value)
 
 
-def simulate_market(coefficients_payload: dict, market: dict, rule: str = "share", draws: int | None = None, seed: int | None = None, dimensions: dict | None = None) -> dict[str, Any]:
-    resolver = _build_utility_resolver(coefficients_payload.get("coefficients", []), dimensions)
-    products = market.get("products", {})
-    rows = []
-    for product, values in products.items():
-        utility = sum(_resolve_main(resolver, dim, level) for dim, level in values.items())
-        for dim_chain in resolver["interaction_entries"]:
-            utility += _resolve_interaction(resolver, dim_chain, values)
-        rows.append({"product": product, "values": values, "utility": utility})
-    outside = next((row for row in coefficients_payload.get("coefficients", []) if row.get("dimension") == "__none__"), None)
-    if outside and market.get("include_none", True):
-        rows.append({"product": "__none__", "values": {}, "utility": float(outside["estimate"]), "outside_option": True})
-    if not rows:
-        return {"market": market.get("name"), "rule": rule, "products": []}
+def simulate_market(coefficients_payload: dict, market: dict, rule: str = "share", draws: int | None = None, seed: int | None = None, dimensions: dict | None = None, **kwargs) -> dict[str, Any]:
+    from .simulation import simulate_market as simulate
 
-    if rule == "first-choice":
-        best = max(rows, key=lambda row: row["utility"])
-        for row in rows:
-            row["share"] = 1.0 if row["product"] == best["product"] else 0.0
-    elif rule == "rfc":
-        n_draws = draws or 5
-        if n_draws < 1:
-            raise ValueError("draws must be positive")
-        maximum = max(row["utility"] for row in rows)
-        exp_values = [math.exp(row["utility"] - maximum) for row in rows]
-        denom = sum(exp_values) or 1.0
-        probabilities = [exp_value / denom for exp_value in exp_values]
-        rng = np.random.default_rng(seed)
-        sampled = rng.choice(len(rows), size=n_draws, p=probabilities)
-        counts = {index: 0 for index in range(len(rows))}
-        for index in sampled:
-            counts[int(index)] += 1
-        for index, row in enumerate(rows):
-            share = counts[index] / n_draws
-            row["share"] = share
-            row["draw_count"] = counts[index]
-            row["draw_probability"] = probabilities[index]
-            row["standard_error"] = math.sqrt(share * (1.0 - share) / n_draws)
-        return {
-            "market": market.get("name"),
-            "rule": rule,
-            "draws": n_draws,
-            "seed": seed,
-            "products": sorted(rows, key=lambda row: row["share"], reverse=True),
-        }
-    else:
-        maximum = max(row["utility"] for row in rows)
-        exp_values = [math.exp(row["utility"] - maximum) for row in rows]
-        denom = sum(exp_values) or 1.0
-        for row, exp_value in zip(rows, exp_values):
-            row["share"] = exp_value / denom
-    return {"market": market.get("name"), "rule": rule, "products": sorted(rows, key=lambda row: row["share"], reverse=True)}
+    return simulate(coefficients_payload, market, rule, draws, seed, dimensions, **kwargs)

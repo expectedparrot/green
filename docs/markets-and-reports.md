@@ -88,7 +88,19 @@ Randomized first choice:
 green market simulate mnl_main --market laptop_market --rule rfc --draws 500 --seed 42
 ```
 
-RFC draws product choices from logit probabilities and returns `draw_count`, simulated `share`, underlying `draw_probability`, and `standard_error`.
+All simulation rules aggregate respondent-level predictions, or weighted class
+predictions, when those coefficients are available. RFC adds correlated
+attribute-level normal errors before first choice, with optional product-level
+Gumbel errors (`--attribute-scale 1 --product-scale 0`). Price similarity correction
+is disabled for marked price dimensions. Ties split equally.
+
+`draw_count` can be fractional. `monte_carlo_standard_error_at_point_estimate`
+measures integration noise, not inferential uncertainty. HB posterior draws and
+optional MNL respondent-bootstrap draws propagate separately into share and WTP
+intervals. Sensitivity honors RFC rather than substituting logit.
+
+See `green docs show statistical-methods` for priors, convergence diagnostics,
+interval meanings, artifact schemas, and compatibility changes.
 
 ## Sensitivity
 
