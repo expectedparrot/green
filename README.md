@@ -24,7 +24,7 @@ surface as apparent zero preference.
 
 **[Open the worked conjoint tutorial](https://expectedparrot.github.io/green/)**
 
-Planning a study with Green? Read the [workflow guide](green/docs_content/workflow.md) before drafting the plan. It is available before installation.
+Run `green guide` for the workflow and `green next` in the project directory for the next step. The [workflow guide](green/docs_content/workflow.md) is also available before installation.
 
 The packaged LaTeX manual, *A Robot in the House*, teaches conjoint analysis
 end-to-end with a reproducible robot-housekeeper example:
